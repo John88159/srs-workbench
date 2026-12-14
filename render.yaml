@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: srs-workbench
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install --omit=dev
+    startCommand: node server/index.mjs
+    healthCheckPath: /api/plans
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: SRS_REDIS_URL
+        sync: false
+      - key: SRS_REDIS_TOKEN
+        sync: false
+      - key: SRS_ADMIN_TOKEN
+        sync: false
+      - key: SRS_API_KEY
+        sync: false
+      - key: SRS_BASE_URL
+        value: https://ark.cn-beijing.volces.com/api/v3
+      - key: SRS_MODEL
+        value: doubao-seed-1-6-250615
+      - key: SRS_PAY_NOTE
+        value: 加微信 yuge-ai 转账对应金额，备注你的注册邮箱，1 小时内发激活码。

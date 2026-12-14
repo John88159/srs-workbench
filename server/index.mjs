@@ -1,0 +1,573 @@
+// AI 行业拆解工作台 · MVP 后端（零依赖，Node 22+）
+// 启动: node server/index.mjs
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+const DATA_DIR = path.join(ROOT, 'data');
+const OUT_DIR = path.join(ROOT, 'output');
+const PUB_DIR = path.join(ROOT, 'public');
+const DB_FILE = path.join(DATA_DIR, 'db.json');
+const CFG_FILE = path.join(DATA_DIR, 'config.json');
+const PORT = Number(process.env.PORT || 8787);
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(OUT_DIR, { recursive: true });
+
+// ---------- 配置与存储 ----------
+const cfg = fs.existsSync(CFG_FILE)
+  ? JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'))
+  : { apiKey: '', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-1-6-250615', siteName: 'AI 行业拆解工作台' };
+const API_KEY = process.env.SRS_API_KEY || cfg.apiKey || '';
+const BASE_URL = (process.env.SRS_BASE_URL || cfg.baseUrl).replace(/\/$/, '');
+const MODEL = process.env.SRS_MODEL || cfg.model;
+
+// 管理口令：优先环境变量，否则自动生成并落盘到 data/admin-token.txt
+const ADMIN_FILE = path.join(DATA_DIR, 'admin-token.txt');
+let ADMIN_TOKEN = process.env.SRS_ADMIN_TOKEN || cfg.adminToken || '';
+if (!ADMIN_TOKEN) {
+  ADMIN_TOKEN = crypto.randomBytes(12).toString('hex');
+  cfg.adminToken = ADMIN_TOKEN;
+  fs.writeFileSync(CFG_FILE, JSON.stringify(cfg, null, 1), 'utf8');
+  fs.writeFileSync(ADMIN_FILE, ADMIN_TOKEN, 'utf8');
+}
+// 微信收款说明（展示在开通页，可在 data/config.json 改成自己的收款码说明）
+const PAY_NOTE = process.env.SRS_PAY_NOTE || cfg.payNote ||
+  '加微信 yuge-ai 转账对应金额，备注你的注册邮箱，1 小时内发激活码。';
+
+const PLANS = {
+  free: { name: '体验版', price: 0, quota: 5, accounts: 1, watermark: true, days: 0 },
+  basic: { name: '基础版', price: 99, quota: 15, accounts: 1, watermark: true, days: 30 },
+  pro: { name: '专业版', price: 199, quota: 50, accounts: 1, watermark: false, days: 30 },
+  enterprise: { name: '企业版', price: 299, quota: Infinity, accounts: 3, watermark: false, days: 30 },
+};
+
+// ---------- 存储层：本地 JSON（默认）/ 远程 Redis（部署到无持久磁盘的平台时启用） ----------
+// 远程模式只需两个变量：SRS_REDIS_URL（Upstash REST 地址）、SRS_REDIS_TOKEN。
+// 配置后整个库序列化成一个 key，启动时读一次，之后内存读写 + 每 2 秒异步落盘。
+const REDIS_URL = String(process.env.SRS_REDIS_URL || cfg.redisUrl || '').replace(/\/$/, '');
+const REDIS_TOKEN = process.env.SRS_REDIS_TOKEN || cfg.redisToken || '';
+const REDIS_KEY = process.env.SRS_REDIS_KEY || 'srs:db';
+const REMOTE = Boolean(REDIS_URL && REDIS_TOKEN);
+
+const emptyDB = () => ({ users: [], projects: [], usage: {}, sessions: {}, codes: [] });
+let db = emptyDB();
+let dirty = false;
+let lastFlushError = '';
+
+async function redisGet(key) {
+  const r = await fetch(`${REDIS_URL}/get/${encodeURIComponent(key)}`, {
+    headers: { Authorization: `Bearer ${REDIS_TOKEN}` },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!r.ok) throw new Error(`get ${r.status}`);
+  const j = await r.json();
+  return j.result;
+}
+
+async function redisSet(key, value) {
+  const r = await fetch(`${REDIS_URL}/set/${encodeURIComponent(key)}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${REDIS_TOKEN}`, 'Content-Type': 'text/plain' },
+    body: value,
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!r.ok) throw new Error(`set ${r.status}`);
+  return true;
+}
+
+async function flushDB() {
+  if (!REMOTE || !dirty) return;
+  dirty = false;
+  try {
+    await redisSet(REDIS_KEY, JSON.stringify(db));
+    lastFlushError = '';
+  } catch (e) {
+    dirty = true;
+    lastFlushError = e.message;
+    console.warn('[SRS] 远程写入失败，稍后重试:', e.message);
+  }
+}
+
+async function initDB() {
+  if (REMOTE) {
+    try {
+      const raw = await redisGet(REDIS_KEY);
+      if (raw) db = { ...emptyDB(), ...JSON.parse(raw) };
+      console.log('[SRS] 存储: 远程 Redis（' + new URL(REDIS_URL).host + '）');
+    } catch (e) {
+      console.warn('[SRS] 远程存储读取失败，以空库启动:', e.message);
+    }
+    setInterval(flushDB, 2000).unref();
+    const bail = () => { flushDB().finally(() => process.exit(0)); };
+    process.on('SIGTERM', bail);
+    process.on('SIGINT', bail);
+    return;
+  }
+  if (fs.existsSync(DB_FILE)) {
+    try { db = { ...emptyDB(), ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch { /* 损坏则空库 */ }
+  }
+  console.log('[SRS] 存储: 本地 data/db.json');
+}
+
+const saveDB = (next) => {
+  if (next && next !== db) db = next;
+  if (REMOTE) { dirty = true; return; }
+  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 1), 'utf8');
+};
+
+const uid = (p = '') => p + crypto.randomBytes(6).toString('hex');
+const hash = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex');
+const month = () => new Date().toISOString().slice(0, 7);
+
+// ---------- 提示词（与技能包同源） ----------
+const SYSTEM_PROMPT = `你是跨行业研究专家，有连续创业、B2B外贸、SaaS、短视频变现经验。用户给出行业/产品/竞品名，严格按八段输出，不闲聊：
+1. 行业速览：一句话生意定义（卖什么→卖给谁→怎么收钱）、产业链上中下游、所处阶段、核心增长逻辑与最大变量
+2. 玩家分层：头部/腰部/小玩家，各自打法·赚钱方式·护城河·软肋，并指出小玩家还能进的位置
+3. 跨行业迁移机会：3-5条可从别的行业平移的成熟打法（原型行业→如何改造→迁移成本→预期效果），并点名哪些dirty work可打包成付费服务
+4. 客户分层与真实痛点：B端/C端分开，谁付钱、付钱时的恐惧或损失、现有替代方案、为何不够好；明确区分真痛点与伪需求并点名伪需求
+5. 变现路径矩阵：Markdown表格（路径/目标客户/客单价/获客方式/交付难度/启动成本/回款周期/利润判断），轻资产短回款优先排序
+6. 风险与避坑：合规资质、现金流陷阱、竞争红海、无效投入点，每类给可执行规避动作
+7. 检索词清单：中文检索词≥10个含行业黑话，英文≥5个，优先渠道及各自能查到的独有信息
+8. 最小验证方案：7天验证路径（分阶段）、进场/退出信号、预算上限、一句话结论（值得进/不值得进/换切口再进）
+
+纪律：不编造市场规模、融资、份额数字，无法确认写【待人工核验】并标可信度高中低。全文中文，结论先行，禁止"随着…的发展""综上所述"。末尾附一行免责声明：本报告为框架参考，不构成投资、签约依据。
+输出纯 Markdown，不要代码块包裹。`;
+
+// ---------- 无密钥降级引擎：生成可填空的框架稿 + 真实可用的检索词 ----------
+function buildTemplateReport(target) {
+  const tk = target.trim();
+  const zh = ['行业报告', '产业链 上中下游', '头部企业 名单', '市场规模', '行业黑话', '政策 补贴', '招投标 中标', '招聘 岗位 薪资',
+    '加盟 费用', '投诉 差评', '白皮书', '行业展会', '海关 进出口数据', '股权融资 轮次', '收费标准'];
+  const en = ['market size', 'industry report', 'value chain', 'top players', 'pricing benchmark', 'regulation compliance'];
+  const zhList = zh.map(k => `- ${tk} ${k}`).join('\n');
+  const enList = en.map(k => `- ${tk} ${k}`).join('\n');
+  return `# ${tk}｜跨行业拆解报告（框架稿）
+
+> 当前为框架模式输出（未接入大模型密钥）。结构完整可直接填，检索词可立即使用。配置 API 密钥后同一份报告自动变成成稿。
+
+## 1. 行业速览
+- **一句话生意定义**：卖【待填：具体产品或服务】给【待填：谁】，靠【待填：一次性/订阅/抽佣/服务费】收钱。
+- **产业链**：上游【待填：原材料/技术/资质】→ 中游【待填：生产/集成/交付】→ 下游【待填：渠道/终端客户】。
+- **所处阶段**：早期渗透 / 高速扩张 / 存量竞争 / 衰退出清 —— 【待人工核验】
+- **核心增长逻辑**：需求侧驱动【待填】；供给侧变化【待填】；当前最大变量【待填】
+
+## 2. 玩家分层
+| 层级 | 代表玩家 | 打法 | 赚钱方式 | 软肋 |
+| --- | --- | --- | --- | --- |
+| 头部 | 【待填】 | 【待填】 | 【待填】 | 【待填】 |
+| 腰部 | 【待填】 | 【待填】 | 【待填】 | 【待填】 |
+| 小玩家 | 【待填】 | 【待填】 | 【待填】 | 【待填】 |
+
+**小玩家还能进的位置**：【待填：头部不愿做的脏活、非标需求、地域差、响应速度】
+
+## 3. 跨行业迁移机会
+1. 原型行业【待填】的【待填】玩法 → 改造成【待填】→ 迁移成本【低/中/高】→ 预期【待填】
+2. 可打包成付费服务的 dirty work：报价单/对账/合规材料/交付验收/售后响应，按件或按月收费 【待人工核验】
+
+## 4. 客户分层与真实痛点
+- **B 端**：付钱的人是【待填职位】，付钱时的恐惧是【待填：被罚/丢单/超支】，现有替代方案是【待填】，不够好的地方是【待填】
+- **C 端**：决策人是【待填】，动机是【待填】，价格敏感度【高/中/低】
+- **伪需求点名**：【待填：看起来痛但不付费的需求】
+
+## 5. 变现路径矩阵
+| 路径 | 目标客户 | 客单价 | 获客方式 | 交付难度 | 启动成本 | 回款周期 | 利润判断 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 诊断/咨询 | B端 | 【待填】 | 【待填】 | 低 | 低 | 7天内 | 高 |
+| 代运营/交付 | B端 | 【待填】 | 【待填】 | 中 | 中 | 30天 | 中 |
+| 模板包/课程 | 个人 | 【待填】 | 【待填】 | 低 | 极低 | 即时 | 高 |
+| SaaS 订阅 | 中小团队 | 【待填】 | 【待填】 | 高 | 高 | 按月 | 中后段高 |
+
+## 6. 风险与避坑
+- **合规资质**：需确认【待填许可证/备案】，规避动作：先查资质再报价 【待人工核验】
+- **现金流陷阱**：垫资交付、账期超 60 天，规避动作：预付 30% 起
+- **竞争红海**：【待填已被打烂的细分】，规避动作：换切口或换客群
+- **无效投入点**：先买设备/先开发系统/先投广告，规避动作：先卖后做
+
+## 7. 检索词清单
+**中文（可直接复制）**
+${zhList}
+
+**英文**
+${enList}
+
+**优先渠道**
+- 国家统计局 / 行业协会：宏观体量与增速
+- 招投标平台（中国政府采购网、企查查招投标）：真实预算与采购方
+- 招聘网站：在招岗位 = 真实业务方向与人力成本
+- 电商/1688：终端价格带与竞争密度
+- 海关总署数据：进出口量与均价
+- 展会名录：玩家全名单与地域分布
+
+## 8. 最小验证方案
+- **第 1–2 天**：用上面检索词跑完 3 个渠道，列出 20 家目标客户与 5 家竞品报价
+- **第 3–5 天**：给 10 家目标客户发报价/诊断邀约，记录回复率与拒绝理由
+- **第 6–7 天**：复盘——有 ≥2 家愿付定金 = 值得进场；全部只问不买 = 换切口
+- **预算上限**：3000 元内跑完（差旅+工具+样品）
+- **一句话结论**：先跑第 1–2 天，用回复率决定是否继续，不要直接投入开发
+
+---
+本报告为框架参考，不构成投资、签约依据。`;
+}
+
+// ---------- 真实模型调用 ----------
+async function callModel(target) {
+  const res = await fetch(`${BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${API_KEY}` },
+    body: JSON.stringify({
+      model: MODEL,
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: `研究对象：${target}\n请输出八段拆解报告。` },
+      ],
+      temperature: 0.6,
+    }),
+  });
+  if (!res.ok) throw new Error(`模型接口 ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  const j = await res.json();
+  const text = j.choices?.[0]?.message?.content;
+  if (!text) throw new Error('模型返回为空');
+  return text.replace(/^```(?:markdown)?\n?/, '').replace(/```$/, '').trim();
+}
+
+// ---------- HTTP 工具 ----------
+const send = (res, code, obj, type = 'application/json; charset=utf-8') => {
+  const body = type.includes('json') ? JSON.stringify(obj) : obj;
+  res.writeHead(code, { 'Content-Type': type, 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' });
+  res.end(body);
+};
+const readBody = (req) => new Promise((resolve) => {
+  let b = ''; req.on('data', c => b += c); req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch { resolve({}); } });
+});
+
+function auth(req) {
+  const h = req.headers.authorization || '';
+  const token = h.replace(/^Bearer\s+/i, '');
+  const userId = db.sessions[token];
+  return userId ? db.users.find(u => u.id === userId) : null;
+}
+
+// 会员到期自动降级为体验版
+function settlePlan(u) {
+  if (!u) return null;
+  if (u.plan && u.plan !== 'free' && u.planExpireAt && Date.now() > u.planExpireAt) {
+    u.plan = 'free';
+    u.planExpireAt = null;
+    saveDB(db);
+  }
+  return u;
+}
+
+function usedThisMonth(userId) {
+  return db.usage[`${userId}:${month()}`] || 0;
+}
+
+const genCode = (plan) => `${plan.slice(0, 3).toUpperCase()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+function isAdmin(req, url) {
+  const t = req.headers['x-admin-token'] || url.searchParams.get('adminToken') || '';
+  return t && t === ADMIN_TOKEN;
+}
+
+// ---------- 路由 ----------
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  const p = url.pathname;
+
+  if (req.method === 'OPTIONS') return send(res, 204, {});
+
+  // 静态资源
+  if (req.method === 'GET' && !p.startsWith('/api/')) {
+    const file = p === '/' ? '/index.html' : p;
+    const abs = path.join(PUB_DIR, path.normalize(file).replace(/^(\.\.[/\\])+/, ''));
+    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      const ext = path.extname(abs);
+      const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' }[ext] || 'application/octet-stream';
+      return send(res, 200, fs.readFileSync(abs), mime);
+    }
+    // 导出文件下载（中文文件名需先解码，只取 basename 防目录穿越）
+    if (p.startsWith('/output/')) {
+      let name = path.basename(p);
+      try { name = decodeURIComponent(name); } catch { /* 保留原名 */ }
+      // 解码后必须再次净化：禁止任何路径分隔符与上跳
+      if (/[\/\\]/.test(name) || name.includes('..')) return send(res, 403, 'Forbidden', 'text/plain; charset=utf-8');
+      name = path.basename(name);
+      const outAbs = path.join(OUT_DIR, name);
+      if (!fs.existsSync(outAbs) || !fs.statSync(outAbs).isFile()) return send(res, 404, 'Not Found', 'text/plain; charset=utf-8');
+      const fname = name;
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fname)}`,
+      });
+      return res.end(fs.readFileSync(outAbs));
+    }
+    return send(res, 404, 'Not Found', 'text/plain; charset=utf-8');
+  }
+
+  try {
+    // 注册（默认体验版，付费套餐需用激活码开通）
+    if (p === '/api/auth/register' && req.method === 'POST') {
+      const { email, password } = await readBody(req);
+      if (!email || !password || password.length < 6) return send(res, 400, { error: '邮箱必填，密码至少 6 位' });
+      if (db.users.some(u => u.email === email)) return send(res, 400, { error: '该邮箱已注册' });
+      const salt = crypto.randomBytes(8).toString('hex');
+      const user = { id: uid('u_'), email, salt, pw: hash(password, salt), plan: 'free', planExpireAt: null, createdAt: Date.now() };
+      db.users.push(user);
+      const token = uid('t_');
+      db.sessions[token] = user.id;
+      saveDB(db);
+      return send(res, 200, { token, user: { id: user.id, email, plan: 'free', planName: PLANS.free.name } });
+    }
+
+    // 登录
+    if (p === '/api/auth/login' && req.method === 'POST') {
+      const { email, password } = await readBody(req);
+      const user = db.users.find(u => u.email === email);
+      if (!user || hash(password || '', user.salt) !== user.pw) return send(res, 401, { error: '邮箱或密码错误' });
+      const token = uid('t_');
+      db.sessions[token] = user.id;
+      saveDB(db);
+      return send(res, 200, { token, user: { id: user.id, email, plan: user.plan, planName: PLANS[user.plan].name } });
+    }
+
+    // 当前用户 + 配额
+    if (p === '/api/me' && req.method === 'GET') {
+      const u = settlePlan(auth(req));
+      if (!u) return send(res, 401, { error: '未登录' });
+      const plan = PLANS[u.plan] || PLANS.free;
+      return send(res, 200, {
+        user: {
+          id: u.id, email: u.email, plan: u.plan, planName: plan.name,
+          planExpireAt: u.planExpireAt || null,
+          daysLeft: u.planExpireAt ? Math.max(0, Math.ceil((u.planExpireAt - Date.now()) / 86400000)) : null,
+        },
+        quota: { used: usedThisMonth(u.id), limit: plan.quota === Infinity ? null : plan.quota, month: month(), watermark: plan.watermark },
+        engine: API_KEY ? { mode: 'llm', model: MODEL } : { mode: 'template' },
+        payNote: PAY_NOTE,
+      });
+    }
+
+    // 套餐定价公示（前端读取，避免硬编码）
+    if (p === '/api/plans' && req.method === 'GET') {
+      return send(res, 200, {
+        plans: Object.entries(PLANS).filter(([k]) => k !== 'free').map(([k, v]) => ({
+          key: k, name: v.name, price: v.price, quota: v.quota === Infinity ? null : v.quota, watermark: v.watermark, days: v.days,
+        })),
+        free: { name: PLANS.free.name, quota: PLANS.free.quota },
+        payNote: PAY_NOTE,
+      });
+    }
+
+    // 激活码兑换
+    if (p === '/api/redeem' && req.method === 'POST') {
+      const u = settlePlan(auth(req));
+      if (!u) return send(res, 401, { error: '未登录' });
+      const { code } = await readBody(req);
+      const key = String(code || '').trim().toUpperCase();
+      if (!key) return send(res, 400, { error: '请输入激活码' });
+      const rec = (db.codes || []).find(c => c.code === key);
+      if (!rec) return send(res, 404, { error: '激活码不存在，请核对后重试' });
+      if (rec.usedBy) return send(res, 400, { error: '该激活码已被使用' });
+      const plan = PLANS[rec.plan];
+      if (!plan) return send(res, 400, { error: '激活码配置异常，请联系客服' });
+      const base = u.planExpireAt && u.planExpireAt > Date.now() ? u.planExpireAt : Date.now();
+      u.plan = rec.plan;
+      u.planExpireAt = base + rec.days * 86400000;
+      rec.usedBy = u.id;
+      rec.usedEmail = u.email;
+      rec.usedAt = Date.now();
+      saveDB(db);
+      return send(res, 200, {
+        ok: true, plan: u.plan, planName: plan.name,
+        planExpireAt: u.planExpireAt,
+        daysLeft: Math.ceil((u.planExpireAt - Date.now()) / 86400000),
+      });
+    }
+
+    // 管理员：生成激活码
+    if (p === '/api/admin/codes' && req.method === 'POST') {
+      if (!isAdmin(req, url)) return send(res, 401, { error: '管理口令错误' });
+      const { plan = 'pro', count = 1, days } = await readBody(req);
+      if (!PLANS[plan] || plan === 'free') return send(res, 400, { error: '无效套餐' });
+      const n = Math.max(1, Math.min(50, Number(count) || 1));
+      const dur = Number(days) > 0 ? Number(days) : PLANS[plan].days;
+      db.codes = db.codes || [];
+      const made = [];
+      for (let i = 0; i < n; i++) {
+        let code;
+        do { code = genCode(plan); } while (db.codes.some(c => c.code === code));
+        const rec = { code, plan, days: dur, price: PLANS[plan].price, createdAt: Date.now(), usedBy: null, usedEmail: null, usedAt: null };
+        db.codes.push(rec);
+        made.push(rec);
+      }
+      saveDB(db);
+      return send(res, 200, { ok: true, codes: made });
+    }
+
+    // 管理员：激活码列表
+    if (p === '/api/admin/codes' && req.method === 'GET') {
+      if (!isAdmin(req, url)) return send(res, 401, { error: '管理口令错误' });
+      const list = (db.codes || []).slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, 300);
+      return send(res, 200, {
+        codes: list,
+        stats: {
+          total: (db.codes || []).length,
+          used: (db.codes || []).filter(c => c.usedBy).length,
+          revenue: (db.codes || []).filter(c => c.usedBy).reduce((s, c) => s + (c.price || 0), 0),
+          users: db.users.length,
+          paidUsers: db.users.filter(u => u.plan !== 'free').length,
+        },
+      });
+    }
+
+    // 管理员：用户列表（看谁在用、什么档）
+    if (p === '/api/admin/users' && req.method === 'GET') {
+      if (!isAdmin(req, url)) return send(res, 401, { error: '管理口令错误' });
+      const list = db.users.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, 300).map(u => ({
+        email: u.email, plan: u.plan, planName: (PLANS[u.plan] || PLANS.free).name,
+        planExpireAt: u.planExpireAt || null, createdAt: u.createdAt, used: usedThisMonth(u.id),
+      }));
+      return send(res, 200, { users: list });
+    }
+
+    // 套餐切换：仅管理员可直接调整（用户请走激活码）
+    if (p === '/api/plan' && req.method === 'POST') {
+      const u = settlePlan(auth(req));
+      if (!u) return send(res, 401, { error: '未登录' });
+      const { plan } = await readBody(req);
+      if (!PLANS[plan]) return send(res, 400, { error: '无效套餐' });
+      if (!isAdmin(req, url) && plan !== 'free') {
+        return send(res, 402, { error: '付费套餐需使用激活码开通，请点击「兑换激活码」' });
+      }
+      u.plan = plan;
+      u.planExpireAt = plan === 'free' ? null : Date.now() + PLANS[plan].days * 86400000;
+      saveDB(db);
+      return send(res, 200, { ok: true, plan, planName: PLANS[plan].name });
+    }
+
+    // 行业拆解
+    if (p === '/api/analyze' && req.method === 'POST') {
+      const u = settlePlan(auth(req));
+      if (!u) return send(res, 401, { error: '未登录' });
+      const { target, resources = '' } = await readBody(req);
+      const tk = (target || '').trim();
+      if (tk.length < 2) return send(res, 400, { error: '请输入具体的行业、产品或竞品名称' });
+      const plan = PLANS[u.plan];
+      const used = usedThisMonth(u.id);
+      if (used >= plan.quota) return send(res, 429, { error: `本月额度已用完（${plan.name} ${plan.quota} 份/月），升级套餐或下月重置` });
+
+      let markdown, mode;
+      if (API_KEY) {
+        try { markdown = await callModel(tk + (resources ? `\n补充资源：${resources}` : '')); mode = 'llm'; }
+        catch (e) {
+          markdown = buildTemplateReport(tk) + `\n\n> 模型调用失败已降级：${e.message}`;
+          mode = 'template-fallback';
+        }
+      } else {
+        markdown = buildTemplateReport(tk); mode = 'template';
+      }
+
+      const proj = { id: uid('p_'), userId: u.id, target: tk, resources, mode, markdown, createdAt: Date.now(), plan: u.plan };
+      db.projects.push(proj);
+      db.usage[`${u.id}:${month()}`] = used + 1;
+      saveDB(db);
+      return send(res, 200, { project: proj, quota: { used: used + 1, limit: plan.quota === Infinity ? null : plan.quota } });
+    }
+
+    // 项目库
+    if (p === '/api/projects' && req.method === 'GET') {
+      const u = auth(req);
+      if (!u) return send(res, 401, { error: '未登录' });
+      const list = db.projects.filter(x => x.userId === u.id)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .map(({ markdown, ...rest }) => rest);
+      return send(res, 200, { projects: list });
+    }
+
+    // 单项目
+    if (p.startsWith('/api/projects/') && req.method === 'GET') {
+      const u = auth(req);
+      if (!u) return send(res, 401, { error: '未登录' });
+      const id = p.split('/').pop();
+      const proj = db.projects.find(x => x.id === id && x.userId === u.id);
+      if (!proj) return send(res, 404, { error: '项目不存在' });
+      return send(res, 200, { project: proj });
+    }
+
+    // 导出
+    if (p === '/api/export' && req.method === 'POST') {
+      const u = auth(req);
+      if (!u) return send(res, 401, { error: '未登录' });
+      const { projectId, format = 'md' } = await readBody(req);
+      const proj = db.projects.find(x => x.id === projectId && x.userId === u.id);
+      if (!proj) return send(res, 404, { error: '项目不存在' });
+      const plan = PLANS[u.plan];
+      const stamp = new Date().toISOString().slice(0, 10);
+      const base = `${proj.target.replace(/[\\/:*?"<>|]/g, '_')}_${stamp}`;
+      const mark = plan.watermark ? `\n\n---\n本报告由 AI 行业拆解工作台（基础版）生成，仅供参考。升级专业版去除水印。\n` : '';
+      const md = proj.markdown + mark;
+      let fname;
+      if (format === 'html' || format === 'doc') {
+        const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${proj.target} 拆解报告</title>
+<style>body{font-family:"Microsoft YaHei",system-ui;max-width:820px;margin:40px auto;line-height:1.75;color:#1a1a1a}h1{border-bottom:3px solid #c62828;padding-bottom:10px}h2{margin-top:28px;border-left:4px solid #c62828;padding-left:10px}table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px}td,th{border:1px solid #ddd;padding:8px;text-align:left}th{background:#f5f1e8}blockquote{border-left:3px solid #999;color:#666;margin:12px 0;padding:6px 12px;background:#faf8f4}</style>
+</head><body>${mdToHtml(md)}</body></html>`;
+        fname = format === 'doc' ? `${base}.doc` : `${base}.html`;
+        fs.writeFileSync(path.join(OUT_DIR, fname), html, 'utf8');
+      } else {
+        fname = `${base}.md`;
+        fs.writeFileSync(path.join(OUT_DIR, fname), md, 'utf8');
+      }
+      return send(res, 200, { url: `/output/${encodeURIComponent(fname)}`, filename: fname });
+    }
+
+    return send(res, 404, { error: 'Not Found' });
+  } catch (e) {
+    return send(res, 500, { error: e.message });
+  }
+});
+
+// 极简 Markdown -> HTML（够导出用）
+function mdToHtml(md) {
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = md.split('\n');
+  let out = '', inTable = false, inList = false;
+  const inline = s => esc(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`(.+?)`/g, '<code>$1</code>');
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    if (/^\|/.test(line)) {
+      const cells = line.replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+      if (/^[\s|:-]+$/.test(line)) continue;
+      if (!inTable) { out += '<table>'; inTable = true; }
+      const tag = out.endsWith('<table>') ? 'th' : 'td';
+      out += '<tr>' + cells.map(c => `<${tag}>${inline(c)}</${tag}>`).join('') + '</tr>';
+      continue;
+    }
+    if (inTable) { out += '</table>'; inTable = false; }
+    if (/^-\s+/.test(line)) {
+      if (!inList) { out += '<ul>'; inList = true; }
+      out += `<li>${inline(line.replace(/^-\s+/, ''))}</li>`; continue;
+    }
+    if (inList) { out += '</ul>'; inList = false; }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    if (h) { out += `<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`; continue; }
+    if (/^>\s?/.test(line)) { out += `<blockquote>${inline(line.replace(/^>\s?/, ''))}</blockquote>`; continue; }
+    if (/^---+$/.test(line)) { out += '<hr>'; continue; }
+    if (line) out += `<p>${inline(line)}</p>`;
+  }
+  if (inTable) out += '</table>';
+  if (inList) out += '</ul>';
+  return out;
+}
+
+initDB().finally(() => {
+  server.listen(PORT, () => {
+    console.log(`[SRS] http://localhost:${PORT}`);
+    console.log(`[SRS] 引擎: ${API_KEY ? 'LLM 已接入 ' + MODEL : '框架模式（未配置密钥，可正常运行）'}`);
+    console.log(`[SRS] 套餐: ${Object.entries(PLANS).map(([k, v]) => `${v.name} ${v.price}元/${v.quota === Infinity ? '不限' : v.quota + '份'}`).join(' | ')}`);
+  });
+});

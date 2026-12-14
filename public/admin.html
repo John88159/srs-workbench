@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>运营后台 · 行业拆解工作台</title>
+<style>
+:root{--red:#c62828;--ink:#141414;--paper:#f5f1e8;--line:#d8d2c4;--muted:#6f6a60}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Inter","Microsoft YaHei",system-ui,sans-serif;background:var(--paper);color:var(--ink);line-height:1.6}
+.wrap{max-width:1080px;margin:0 auto;padding:28px 24px}
+h1{font-size:22px;letter-spacing:-.6px;display:flex;align-items:center;gap:10px}
+h1 i{width:10px;height:10px;background:var(--red);display:block}
+.sub{color:var(--muted);font-size:13px;margin:6px 0 22px}
+.card{background:#fff;border:1px solid var(--line);padding:20px;margin-bottom:16px}
+label{display:block;font-size:11px;letter-spacing:1.3px;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+input,select{width:100%;border:1px solid var(--line);padding:10px 12px;font:inherit;font-size:14px;background:#fff;outline:none}
+input:focus,select:focus{border-color:var(--ink)}
+button{font:inherit;cursor:pointer;border:none}
+.btn{background:var(--red);color:#fff;padding:11px 20px;font-weight:700;font-size:13.5px}
+.btn:hover{background:#a01f1f}
+.btn-ghost{background:#fff;border:1px solid var(--ink);padding:8px 12px;font-size:12.5px}
+.row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);border:1px solid var(--line);margin-bottom:16px}
+.stat{background:#fff;padding:16px}
+.stat b{display:block;font-size:24px;letter-spacing:-1px}
+.stat span{font-size:11.5px;color:var(--muted)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{border-bottom:1px solid var(--line);padding:9px 8px;text-align:left}
+th{font-size:11px;letter-spacing:1px;text-transform:uppercase;color:var(--muted)}
+code{font-family:ui-monospace,Consolas,monospace;background:var(--paper);padding:2px 6px;border:1px solid var(--line);font-size:12.5px}
+.used{color:#999;text-decoration:line-through}
+.err{color:var(--red);font-size:13px;margin-top:8px;min-height:16px}
+.hide{display:none!important}
+.tip{font-size:12px;color:var(--muted);margin-top:10px;line-height:1.7}
+@media(max-width:760px){.row,.stats{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><i></i>运营后台</h1>
+  <div class="sub">生成激活码 · 看谁在用 · 对账。口令在服务器 data/admin-token.txt 里。</div>
+
+  <div class="card" id="loginCard">
+    <label>管理口令</label>
+    <input id="token" placeholder="粘贴 admin-token.txt 里的口令" type="password">
+    <div style="margin-top:12px"><button class="btn" id="loginBtn">进入</button></div>
+    <div class="err" id="loginErr"></div>
+  </div>
+
+  <div id="panel" class="hide">
+    <div class="stats" id="stats"></div>
+
+    <div class="card">
+      <label>生成激活码</label>
+      <div class="row">
+        <select id="plan">
+          <option value="basic">基础版 99 元 / 15 份</option>
+          <option value="pro" selected>专业版 199 元 / 50 份</option>
+          <option value="enterprise">企业版 299 元 / 不限量</option>
+        </select>
+        <input id="count" type="number" value="1" min="1" max="50" placeholder="数量">
+        <input id="days" type="number" value="30" min="1" placeholder="有效天数">
+        <button class="btn" id="genBtn">生成</button>
+      </div>
+      <div class="err" id="genErr"></div>
+      <div id="genOut" class="tip"></div>
+      <div class="tip">流程：客户微信转账 → 这里生成 1 个码 → 把码发给他 → 他在工作台「兑换激活码」输入即开通。</div>
+    </div>
+
+    <div class="card">
+      <label>激活码（最近 300 条）</label>
+      <table><thead><tr><th>激活码</th><th>套餐</th><th>价格</th><th>天数</th><th>状态</th><th>使用者</th><th>生成时间</th></tr></thead>
+      <tbody id="codeRows"></tbody></table>
+    </div>
+
+    <div class="card">
+      <label>用户（最近 300 个）</label>
+      <table><thead><tr><th>邮箱</th><th>套餐</th><th>本月用量</th><th>到期</th><th>注册时间</th></tr></thead>
+      <tbody id="userRows"></tbody></table>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let TK = localStorage.getItem('srs_admin') || '';
+
+const fmt = t => t ? new Date(t).toLocaleString('zh-CN') : '—';
+
+async function api(path, opts={}){
+  const r = await fetch('/api'+path, {
+    ...opts,
+    headers: { 'Content-Type':'application/json', 'x-admin-token': TK, ...(opts.headers||{}) }
+  });
+  const j = await r.json().catch(()=>({error:'响应解析失败'}));
+  if(!r.ok) throw new Error(j.error || ('HTTP '+r.status));
+  return j;
+}
+
+async function load(){
+  const d = await api('/admin/codes');
+  $('#stats').innerHTML = `
+    <div class="stat"><b>${d.stats.revenue}</b><span>累计收入（元）</span></div>
+    <div class="stat"><b>${d.stats.used}/${d.stats.total}</b><span>已用 / 已生成</span></div>
+    <div class="stat"><b>${d.stats.paidUsers}</b><span>付费用户</span></div>
+    <div class="stat"><b>${d.stats.users}</b><span>注册用户</span></div>`;
+  $('#codeRows').innerHTML = d.codes.length ? d.codes.map(c=>`
+    <tr>
+      <td><code class="${c.usedBy?'used':''}">${c.code}</code></td>
+      <td>${c.plan}</td>
+      <td>${c.price||0}</td>
+      <td>${c.days}</td>
+      <td>${c.usedBy?'已使用':'未使用'}</td>
+      <td>${c.usedEmail||'—'}</td>
+      <td>${fmt(c.createdAt)}</td>
+    </tr>`).join('') : '<tr><td colspan="7" style="color:#999">还没有激活码，先生成一个</td></tr>';
+
+  const u = await api('/admin/users');
+  $('#userRows').innerHTML = u.users.length ? u.users.map(x=>`
+    <tr>
+      <td>${x.email}</td><td>${x.planName}</td><td>${x.used}</td>
+      <td>${x.planExpireAt?fmt(x.planExpireAt):'—'}</td>
+      <td>${fmt(x.createdAt)}</td>
+    </tr>`).join('') : '<tr><td colspan="5" style="color:#999">还没有用户</td></tr>';
+}
+
+$('#loginBtn').onclick = async ()=>{
+  TK = $('#token').value.trim();
+  $('#loginErr').textContent='';
+  try{
+    await load();
+    localStorage.setItem('srs_admin', TK);
+    $('#loginCard').classList.add('hide');
+    $('#panel').classList.remove('hide');
+  }catch(e){ $('#loginErr').textContent = e.message; }
+};
+
+$('#genBtn').onclick = async ()=>{
+  $('#genErr').textContent=''; $('#genOut').textContent='';
+  try{
+    const j = await api('/admin/codes',{method:'POST',body:JSON.stringify({
+      plan: $('#plan').value, count: Number($('#count').value)||1, days: Number($('#days').value)||30
+    })});
+    $('#genOut').innerHTML = '生成成功：' + j.codes.map(c=>`<code>${c.code}</code>`).join(' ') + '　（点码可选中复制）';
+    await load();
+  }catch(e){ $('#genErr').textContent = e.message; }
+};
+
+if(TK){ load().then(()=>{ $('#loginCard').classList.add('hide'); $('#panel').classList.remove('hide'); }).catch(()=>{}); }
+</script>
+</body>
+</html>

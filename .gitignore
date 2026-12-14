@@ -1,0 +1,14 @@
+# 运行时数据（不进仓库）
+data/
+output/
+tools/
+
+# 依赖与日志
+node_modules/
+*.log
+
+# 本地截图与旧预览
+preview/
+
+# 隧道客户端
+cloudflared.exe
