@@ -47,19 +47,23 @@ const PLANS = {
 };
 
 // ---------- 存储层：本地 JSON（默认）/ 远程 Redis（部署到无持久磁盘的平台时启用） ----------
-// 远程模式只需两个变量：SRS_REDIS_URL（Upstash REST 地址）、SRS_REDIS_TOKEN。
-// 配置后整个库序列化成一个 key，启动时读一次，之后内存读写 + 每 2 秒异步落盘。
+// 支持两种远程地址：
+//   1) Upstash REST  https://xxx.upstash.io + SRS_REDIS_TOKEN（零依赖，纯 fetch）
+//   2) Redis 协议    redis:// 或 rediss://（Render Key Value 等，需要 redis 包）
 const REDIS_URL = String(process.env.SRS_REDIS_URL || cfg.redisUrl || '').replace(/\/$/, '');
 const REDIS_TOKEN = process.env.SRS_REDIS_TOKEN || cfg.redisToken || '';
 const REDIS_KEY = process.env.SRS_REDIS_KEY || 'srs:db';
-const REMOTE = Boolean(REDIS_URL && REDIS_TOKEN);
+const IS_REST = /^https?:\/\//i.test(REDIS_URL);
+const REMOTE = Boolean(REDIS_URL);
 
 const emptyDB = () => ({ users: [], projects: [], usage: {}, sessions: {}, codes: [] });
 let db = emptyDB();
 let dirty = false;
-let lastFlushError = '';
+let remoteGet = null;
+let remoteSet = null;
 
 async function redisGet(key) {
+  if (remoteGet) return remoteGet(key);
   const r = await fetch(`${REDIS_URL}/get/${encodeURIComponent(key)}`, {
     headers: { Authorization: `Bearer ${REDIS_TOKEN}` },
     signal: AbortSignal.timeout(8000),
@@ -70,6 +74,7 @@ async function redisGet(key) {
 }
 
 async function redisSet(key, value) {
+  if (remoteSet) return remoteSet(key, value);
   const r = await fetch(`${REDIS_URL}/set/${encodeURIComponent(key)}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${REDIS_TOKEN}`, 'Content-Type': 'text/plain' },
@@ -81,14 +86,12 @@ async function redisSet(key, value) {
 }
 
 async function flushDB() {
-  if (!REMOTE || !dirty) return;
+  if (!REMOTE || !dirty || !remoteSet) return;
   dirty = false;
   try {
-    await redisSet(REDIS_KEY, JSON.stringify(db));
-    lastFlushError = '';
+    await remoteSet(REDIS_KEY, JSON.stringify(db));
   } catch (e) {
     dirty = true;
-    lastFlushError = e.message;
     console.warn('[SRS] 远程写入失败，稍后重试:', e.message);
   }
 }
@@ -96,17 +99,30 @@ async function flushDB() {
 async function initDB() {
   if (REMOTE) {
     try {
+      if (IS_REST) {
+        console.log('[SRS] 存储: Upstash REST（' + new URL(REDIS_URL).host + '）');
+      } else {
+        // redis:// 或 rediss://，需要 npm 包 redis
+        const { createClient } = await import('redis');
+        const client = createClient({ url: REDIS_URL });
+        client.on('error', (e) => console.warn('[SRS] redis 错误:', e.message));
+        await client.connect();
+        remoteGet = (k) => client.get(k);
+        remoteSet = (k, v) => client.set(k, v);
+        console.log('[SRS] 存储: Redis 协议');
+      }
       const raw = await redisGet(REDIS_KEY);
       if (raw) db = { ...emptyDB(), ...JSON.parse(raw) };
-      console.log('[SRS] 存储: 远程 Redis（' + new URL(REDIS_URL).host + '）');
+      console.log(`[SRS] 远程库载入: 用户 ${db.users.length} / 项目 ${db.projects.length} / 激活码 ${db.codes.length}`);
+      setInterval(flushDB, 2000).unref();
+      const bail = () => { flushDB().finally(() => process.exit(0)); };
+      process.on('SIGTERM', bail);
+      process.on('SIGINT', bail);
+      return;
     } catch (e) {
-      console.warn('[SRS] 远程存储读取失败，以空库启动:', e.message);
+      console.warn('[SRS] 远程存储不可用，降级为本地文件:', e.message);
+      remoteGet = remoteSet = null;
     }
-    setInterval(flushDB, 2000).unref();
-    const bail = () => { flushDB().finally(() => process.exit(0)); };
-    process.on('SIGTERM', bail);
-    process.on('SIGINT', bail);
-    return;
   }
   if (fs.existsSync(DB_FILE)) {
     try { db = { ...emptyDB(), ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch { /* 损坏则空库 */ }
@@ -116,7 +132,7 @@ async function initDB() {
 
 const saveDB = (next) => {
   if (next && next !== db) db = next;
-  if (REMOTE) { dirty = true; return; }
+  if (REMOTE && remoteSet) { dirty = true; return; }
   fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 1), 'utf8');
 };
 

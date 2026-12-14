@@ -1,4 +1,5 @@
 services:
+  # Web 服务：Node 原生运行时，免费计划
   - type: web
     name: srs-workbench
     runtime: node
@@ -11,10 +12,12 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
+      # 数据库连接由下面的 Key Value 服务自动注入
       - key: SRS_REDIS_URL
-        sync: false
-      - key: SRS_REDIS_TOKEN
-        sync: false
+        fromService:
+          type: keyvalue
+          name: srs-kv
+          property: connectionString
       - key: SRS_ADMIN_TOKEN
         sync: false
       - key: SRS_API_KEY
@@ -25,3 +28,11 @@ services:
         value: doubao-seed-1-6-250615
       - key: SRS_PAY_NOTE
         value: 加微信 yuge-ai 转账对应金额，备注你的注册邮箱，1 小时内发激活码。
+
+  # 免费 Key Value（Redis 协议），存用户 / 项目 / 激活码
+  - type: keyvalue
+    name: srs-kv
+    plan: free
+    region: singapore
+    ipAllowList: []
+    maxmemoryPolicy: noeviction

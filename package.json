@@ -3,12 +3,15 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "AI 行业拆解工作台 · 订阅制 SaaS（零依赖 Node 服务）",
+  "description": "AI 行业拆解工作台 · 订阅制 SaaS（零外部依赖的 Node 服务）",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
     "start": "node server/index.mjs",
     "test": "node test_api.mjs"
+  },
+  "dependencies": {
+    "redis": "^4.7.0"
   }
 }
