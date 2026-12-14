@@ -91,7 +91,27 @@ footer{border-top:1px solid var(--line);padding:28px 0;font-size:11.5px;color:va
 .land-hero ul li::before{content:"";position:absolute;left:0;top:8px;width:8px;height:8px;background:var(--red)}
 .land-hero ul b{font-weight:700;color:var(--ink)}
 .auth-box{background:#fff;border:1px solid var(--line);padding:34px 32px}
-@media(max-width:860px){.grid{grid-template-columns:1fr}.plans{grid-template-columns:1fr}.hero h1{font-size:30px}.wrap{padding:0 20px}.report{padding:24px 20px}.landing{grid-template-columns:1fr;gap:34px;padding:34px 0}.land-hero h1{font-size:29px}}
+@media(max-width:860px){
+  html,body{overflow-x:hidden}
+  .wrap{padding:0 18px;width:100%}
+  .grid{grid-template-columns:1fr}
+  .plans{grid-template-columns:1fr}
+  .hero h1{font-size:28px}
+  .report{padding:22px 18px}
+  .landing{grid-template-columns:1fr;gap:28px;padding:30px 0 40px}
+  .landing>*{min-width:0;width:100%}
+  .land-hero h1{font-size:27px;letter-spacing:-.6px}
+  .land-hero h1 em{white-space:normal}
+  .land-hero p,.land-hero ul{max-width:none}
+  header .wrap{flex-wrap:wrap;gap:8px}
+  .pack,.payrow{flex-direction:column;align-items:stretch}
+  .pack button,.payrow button{width:100%;margin-top:12px}
+  .payrow .qr{width:150px;margin:0 auto}
+  .paytxt{min-width:0}
+  .meta{gap:10px 18px}
+  table{display:block;overflow-x:auto;white-space:nowrap}
+  .tbl-hint{display:block;font-size:12px;color:#8a8377;margin:12px 0 -6px}
+}
 </style>
 </head>
 <body>
@@ -228,7 +248,7 @@ function mdToHtml(md){
     if(/^\|/.test(line)){
       if(/^[\s|:-]+$/.test(line)) continue;
       const cells = line.replace(/^\||\|$/g,'').split('|').map(c=>c.trim());
-      if(!inT){ out+='<table>'; inT=true; }
+      if(!inT){ out+='<div class="tbl-hint">← 表格可左右滑动，看完整列 →</div><table>'; inT=true; }
       const tag = out.endsWith('<table>')?'th':'td';
       out += '<tr>'+cells.map(c=>`<${tag}>${inline(c)}</${tag}>`).join('')+'</tr>'; continue;
     }
