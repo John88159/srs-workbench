@@ -33,7 +33,11 @@ button{font:inherit;cursor:pointer;border:none;border-radius:0}
 .btn-ghost:hover{background:var(--ink);color:var(--paper)}
 .meta{display:flex;gap:24px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin-top:14px}
 .meta b{color:var(--ink);font-weight:700}
-.plans{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);border:1px solid var(--line);margin:8px 0 40px}
+.pack{background:#fff;border:1px solid var(--line);border-left:4px solid var(--red);padding:16px 20px;margin:0 0 12px;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}
+.pack .pk-t{font-size:14.5px;font-weight:700}
+.pack .pk-s{font-size:12.5px;color:var(--muted);margin-top:4px}
+.pack button{padding:9px 18px;white-space:nowrap}
+.plans{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);border:1px solid var(--line);margin:0 0 40px}
 .plan{background:var(--paper);padding:22px}
 .plan.on{background:var(--ink);color:var(--paper)}
 .plan.on .price{color:#fff}
@@ -71,7 +75,18 @@ button{font:inherit;cursor:pointer;border:none;border-radius:0}
 .tab.on{color:var(--ink);border-color:var(--red)}
 .hide{display:none!important}
 footer{border-top:1px solid var(--line);padding:28px 0;font-size:11.5px;color:var(--muted);margin-top:40px}
-@media(max-width:860px){.grid{grid-template-columns:1fr}.plans{grid-template-columns:1fr}.hero h1{font-size:30px}.wrap{padding:0 20px}.report{padding:24px 20px}}
+.landing{display:grid;grid-template-columns:1.12fr .88fr;gap:60px;align-items:start;padding:58px 0 66px}
+.land-hero h1{font-size:42px;line-height:1.14;letter-spacing:-1.8px;font-weight:850;max-width:600px}
+.land-hero h1 em{font-style:normal;color:var(--red);white-space:nowrap}
+.land-hero p{margin-top:18px;color:#3a3730;font-size:15px;max-width:520px;line-height:1.75}
+.land-hero a.sample{display:inline-block;margin-top:22px;color:var(--red);font-weight:700;font-size:14px;text-decoration:none;border-bottom:2px solid var(--red);padding-bottom:2px}
+.land-hero a.sample:hover{color:#a01f1f;border-color:#a01f1f}
+.land-hero ul{list-style:none;margin-top:32px;display:grid;gap:13px;font-size:13.5px;max-width:540px}
+.land-hero ul li{padding-left:20px;position:relative;line-height:1.62;color:#3a3730}
+.land-hero ul li::before{content:"";position:absolute;left:0;top:8px;width:8px;height:8px;background:var(--red)}
+.land-hero ul b{font-weight:700;color:var(--ink)}
+.auth-box{background:#fff;border:1px solid var(--line);padding:34px 32px}
+@media(max-width:860px){.grid{grid-template-columns:1fr}.plans{grid-template-columns:1fr}.hero h1{font-size:30px}.wrap{padding:0 20px}.report{padding:24px 20px}.landing{grid-template-columns:1fr;gap:34px;padding:34px 0}.land-hero h1{font-size:29px}}
 </style>
 </head>
 <body>
@@ -83,23 +98,36 @@ footer{border-top:1px solid var(--line);padding:28px 0;font-size:11.5px;color:va
 <main class="wrap">
   <!-- 登录/注册 -->
   <section id="authView">
-    <div class="auth">
-      <div class="tabs">
-        <div class="tab on" data-mode="login">登录</div>
-        <div class="tab" data-mode="register">注册</div>
+    <div class="landing">
+      <div class="land-hero">
+        <h1>输入一个赛道，拿走一份<em>能落地的拆解</em></h1>
+        <p>说清楚你想做的生意，3 分钟给你一份能直接照着干的行业拆解，不用再花几万块买行业报告。</p>
+        <a class="sample" href="/sample.html" target="_blank">先看一份完整样例报告（宠物殡葬 · 免费 · 不用注册）→</a>
+        <ul>
+          <li><b>这行谁在赚钱</b>：头部、腰部、小玩家各靠什么活，软肋在哪，你站第几层一眼看清</li>
+          <li><b>你从哪切进去</b>：3–5 条从别的行业搬过来的成熟打法，每条标好迁移成本和预期效果</li>
+          <li><b>客户为什么不买你</b>：谁付钱、付钱时的恐惧、现在用的替代方案为什么不够好，还点名哪些是伪需求</li>
+          <li><b>7 天怎么试出真假</b>：分阶段验证路径 + 预算上限 + 进场/退出信号，不用先投钱开店</li>
+        </ul>
       </div>
-      <h2 id="authTitle">登录工作台</h2>
-      <p id="authSub">输入任意行业名称，产出可交付的拆解报告。</p>
-      <div class="field"><label>邮箱</label><input id="email" type="email" placeholder="you@company.com"></div>
-      <div class="field"><label>密码</label><input id="password" type="password" placeholder="至少 6 位"></div>
-      <div class="field">
-        <label>开通方式</label>
-        <div style="font-size:12.5px;color:#6f6a60;background:#faf8f4;border:1px solid #d8d2c4;padding:10px 12px">
-          注册即送 <b style="color:#141414">5 份体验额度</b>，无需付费。升级付费档位需使用激活码，付款后由客服发放。
+      <div class="auth-box">
+        <div class="tabs">
+          <div class="tab on" data-mode="login">登录</div>
+          <div class="tab" data-mode="register">注册</div>
         </div>
+        <h2 id="authTitle">登录工作台</h2>
+        <p id="authSub">注册即送 5 份体验额度，先跑一份看质量，觉得没用就不用付钱。</p>
+        <div class="field"><label>邮箱</label><input id="email" type="email" placeholder="you@company.com"></div>
+        <div class="field"><label>密码</label><input id="password" type="password" placeholder="至少 6 位"></div>
+        <div class="field">
+          <label>开通方式</label>
+          <div style="font-size:12.5px;color:#6f6a60;background:#faf8f4;border:1px solid #d8d2c4;padding:10px 12px">
+            注册即送 <b style="color:#141414">5 份体验额度</b>，无需付费。升级付费档位需使用激活码，付款后由客服发放。
+          </div>
+        </div>
+        <button class="btn" id="authBtn">登 录</button>
+        <div class="err" id="authErr"></div>
       </div>
-      <button class="btn" id="authBtn">登 录</button>
-      <div class="err" id="authErr"></div>
     </div>
   </section>
 
@@ -107,7 +135,11 @@ footer{border-top:1px solid var(--line);padding:28px 0;font-size:11.5px;color:va
   <section id="appView" class="hide">
     <div class="hero">
       <h1>输入一个赛道，拿走一份<em>能落地的拆解</em></h1>
-      <p>产业链 · 玩家分层 · 跨行业迁移 · 真实痛点 · 变现矩阵 · 风险避坑 · 检索词 · 7 天验证方案</p>
+      <p>说清楚你想做的生意，3 分钟给你一份能直接照着干的行业拆解：这行谁在赚钱、你从哪切进去、第一批客户去哪找、7 天花多少钱就能试出真假。</p>
+      <p style="margin-top:14px;font-size:13px">
+        <a href="/sample.html" target="_blank" style="color:#c62828;font-weight:700;text-decoration:none">先看一份完整样例 →</a>
+        <span style="color:#6f6a60;margin-left:16px">报告 8 部分：行业速览 · 玩家分层 · 跨行业机会 · 客户痛点 · 变现路径 · 风险避坑 · 检索清单 · 7 天验证方案</span>
+      </p>
     </div>
 
     <div class="grid">
@@ -127,6 +159,7 @@ footer{border-top:1px solid var(--line);padding:28px 0;font-size:11.5px;color:va
         <div class="meta">
           <div>套餐 <b id="uPlan">—</b></div>
           <div>本月 <b id="uQuota">—</b></div>
+          <div>次卡 <b id="uCredits">—</b></div>
           <div>到期 <b id="uExpire">—</b></div>
           <div>引擎 <b id="uEngine">—</b></div>
         </div>
@@ -145,6 +178,7 @@ footer{border-top:1px solid var(--line);padding:28px 0;font-size:11.5px;color:va
     </div>
 
     <label style="margin-bottom:8px">订阅档位</label>
+    <div class="pack" id="packBar" style="display:none"></div>
     <div class="plans" id="plans"></div>
 
     <div id="reportWrap" class="hide">
@@ -163,7 +197,7 @@ footer{border-top:1px solid var(--line);padding:28px 0;font-size:11.5px;color:va
 </main>
 
 <footer><div class="wrap">
-  AI 行业拆解工作台 · 订阅制 99 / 199 / 299 元每月，随时取消。报告由 AI 生成，数据存在滞后，不构成投资、签约依据。
+  AI 行业拆解工作台 · 39 元 3 份次卡 / 99 · 199 · 299 元包月，随时取消。报告由 AI 生成，数据存在滞后，不构成投资、签约依据。
 </div></footer>
 
 <script>
@@ -185,7 +219,7 @@ function mdToHtml(md){
       out += '<tr>'+cells.map(c=>`<${tag}>${inline(c)}</${tag}>`).join('')+'</tr>'; continue;
     }
     if(inT){ out+='</table>'; inT=false; }
-    if(/^-\s+/.test(line)){ if(!inL){ out+='<ul>'; inL=true; } out+=`<li>${inline(line.replace(/^-\s+/,''))}</li>`; continue; }
+    if(/^\s*-\s+/.test(line)){ if(!inL){ out+='<ul>'; inL=true; } out+=`<li>${inline(line.replace(/^\s*-\s+/,''))}</li>`; continue; }
     if(inL){ out+='</ul>'; inL=false; }
     const h = line.match(/^(#{1,4})\s+(.*)$/);
     if(h){ out+=`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`; continue; }
@@ -266,10 +300,21 @@ async function boot(){
     $('#uEmail').textContent = m.user.email;
     $('#uPlan').textContent = m.user.planName;
     $('#uQuota').textContent = m.quota.limit===null ? `${m.quota.used} 份 / 不限` : `${m.quota.used} / ${m.quota.limit} 份`;
-    $('#uExpire').textContent = m.user.daysLeft===null ? '不限（体验版）' : `${m.user.daysLeft} 天后到期`;
+    $('#uExpire').textContent = m.user.daysLeft===null ? (m.user.plan==='free' ? '体验版无到期' : '长期') : `${m.user.daysLeft} 天后到期`;
     $('#uEngine').textContent = m.engine.mode==='llm' ? '已接入大模型' : '框架模式';
     $('#hdRight').innerHTML = `<span class="tag">${m.user.planName}</span><span style="font-size:12.5px;color:#6f6a60">${m.user.email}</span>`;
     $('#payHint').textContent = '付款后获得激活码：' + (m.payNote || '');
+    const cr = (m.quota && m.quota.credits) || 0;
+    $('#uCredits').textContent = cr + ' 份';
+    $('#packBar').style.display = 'flex';
+    $('#packBar').innerHTML = '<div><div class="pk-t">不想包月？39 元买 3 份，用完再买</div>'
+      + '<div class="pk-s">不过期 · 无水印导出 · 单份合 13 元' + (cr ? ' · <b style="color:#c62828">你还有 ' + cr + ' 份</b>' : '') + '</div></div>'
+      + '<button class="btn-ghost" id="packBuy" type="button">买 3 份次卡</button>';
+    $('#packBuy').onclick = () => {
+      $('#redeemBox').classList.remove('hide');
+      $('#redeemBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const ic = $('#redeemCode'); if (ic) ic.focus();
+    };
     renderPlans(m.user.plan);
     loadProjects();
   }catch(e){
@@ -324,8 +369,8 @@ $('#runBtn').onclick = async ()=>{
   $('#runErr').textContent=''; const btn=$('#runBtn');
   const target = $('#target').value.trim();
   if(target.length<2) return $('#runErr').textContent='请输入具体的行业、产品或竞品名称';
-  if(ME && ME.quota.limit!==null && ME.quota.used>=ME.quota.limit){
-    return $('#runErr').textContent = `本月额度已用完（${ME.user.planName} ${ME.quota.limit} 份/月），可切换更高档位或等下月重置`;
+  if(ME && ME.quota.limit!==null && ME.quota.used>=ME.quota.limit && !(ME.quota.credits>0)){
+    return $('#runErr').textContent = `本月额度已用完（${ME.user.planName} ${ME.quota.limit} 份/月）。可以花 39 元买 3 份次卡继续用，或等下月重置`;
   }
   btn.disabled=true; btn.textContent='正在拆解…';
   try{

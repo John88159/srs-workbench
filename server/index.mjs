@@ -46,6 +46,11 @@ const PLANS = {
   enterprise: { name: '企业版', price: 299, quota: Infinity, accounts: 3, watermark: false, days: 30 },
 };
 
+// 次数包：一次性买断，按份扣减，不随月度重置、不过期
+const PACKS = {
+  pack3: { name: '3 份次卡', price: 39, credits: 3, watermark: false },
+};
+
 // ---------- 存储层：本地 JSON（默认）/ 远程 Redis（部署到无持久磁盘的平台时启用） ----------
 // 支持两种远程地址：
 //   1) Upstash REST  https://xxx.upstash.io + SRS_REDIS_TOKEN（零依赖，纯 fetch）
@@ -332,7 +337,7 @@ const server = http.createServer(async (req, res) => {
       if (!email || !password || password.length < 6) return send(res, 400, { error: '邮箱必填，密码至少 6 位' });
       if (db.users.some(u => u.email === email)) return send(res, 400, { error: '该邮箱已注册' });
       const salt = crypto.randomBytes(8).toString('hex');
-      const user = { id: uid('u_'), email, salt, pw: hash(password, salt), plan: 'free', planExpireAt: null, createdAt: Date.now() };
+      const user = { id: uid('u_'), email, salt, pw: hash(password, salt), plan: 'free', planExpireAt: null, credits: 0, createdAt: Date.now() };
       db.users.push(user);
       const token = uid('t_');
       db.sessions[token] = user.id;
@@ -362,7 +367,7 @@ const server = http.createServer(async (req, res) => {
           planExpireAt: u.planExpireAt || null,
           daysLeft: u.planExpireAt ? Math.max(0, Math.ceil((u.planExpireAt - Date.now()) / 86400000)) : null,
         },
-        quota: { used: usedThisMonth(u.id), limit: plan.quota === Infinity ? null : plan.quota, month: month(), watermark: plan.watermark },
+        quota: { used: usedThisMonth(u.id), limit: plan.quota === Infinity ? null : plan.quota, month: month(), watermark: plan.watermark, credits: u.credits || 0 },
         engine: API_KEY ? { mode: 'llm', model: MODEL } : { mode: 'template' },
         payNote: PAY_NOTE,
       });
@@ -375,6 +380,7 @@ const server = http.createServer(async (req, res) => {
           key: k, name: v.name, price: v.price, quota: v.quota === Infinity ? null : v.quota, watermark: v.watermark, days: v.days,
         })),
         free: { name: PLANS.free.name, quota: PLANS.free.quota },
+        packs: Object.entries(PACKS).map(([k, v]) => ({ key: k, name: v.name, price: v.price, credits: v.credits })),
         payNote: PAY_NOTE,
       });
     }
@@ -389,6 +395,13 @@ const server = http.createServer(async (req, res) => {
       const rec = (db.codes || []).find(c => c.code === key);
       if (!rec) return send(res, 404, { error: '激活码不存在，请核对后重试' });
       if (rec.usedBy) return send(res, 400, { error: '该激活码已被使用' });
+      const pack = PACKS[rec.plan];
+      if (pack) {
+        u.credits = (u.credits || 0) + pack.credits;
+        rec.usedBy = u.id; rec.usedEmail = u.email; rec.usedAt = Date.now();
+        saveDB(db);
+        return send(res, 200, { ok: true, pack: true, packName: pack.name, added: pack.credits, credits: u.credits });
+      }
       const plan = PLANS[rec.plan];
       if (!plan) return send(res, 400, { error: '激活码配置异常，请联系客服' });
       const base = u.planExpireAt && u.planExpireAt > Date.now() ? u.planExpireAt : Date.now();
@@ -409,15 +422,16 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/admin/codes' && req.method === 'POST') {
       if (!isAdmin(req, url)) return send(res, 401, { error: '管理口令错误' });
       const { plan = 'pro', count = 1, days } = await readBody(req);
-      if (!PLANS[plan] || plan === 'free') return send(res, 400, { error: '无效套餐' });
+      const isPack = !!PACKS[plan];
+      if ((!PLANS[plan] && !isPack) || plan === 'free') return send(res, 400, { error: '无效套餐' });
       const n = Math.max(1, Math.min(50, Number(count) || 1));
-      const dur = Number(days) > 0 ? Number(days) : PLANS[plan].days;
+      const dur = isPack ? 0 : (Number(days) > 0 ? Number(days) : PLANS[plan].days);
       db.codes = db.codes || [];
       const made = [];
       for (let i = 0; i < n; i++) {
         let code;
         do { code = genCode(plan); } while (db.codes.some(c => c.code === code));
-        const rec = { code, plan, days: dur, price: PLANS[plan].price, createdAt: Date.now(), usedBy: null, usedEmail: null, usedAt: null };
+        const rec = { code, plan, days: dur, price: isPack ? PACKS[plan].price : PLANS[plan].price, createdAt: Date.now(), usedBy: null, usedEmail: null, usedAt: null };
         db.codes.push(rec);
         made.push(rec);
       }
@@ -446,7 +460,7 @@ const server = http.createServer(async (req, res) => {
       if (!isAdmin(req, url)) return send(res, 401, { error: '管理口令错误' });
       const list = db.users.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, 300).map(u => ({
         email: u.email, plan: u.plan, planName: (PLANS[u.plan] || PLANS.free).name,
-        planExpireAt: u.planExpireAt || null, createdAt: u.createdAt, used: usedThisMonth(u.id),
+        planExpireAt: u.planExpireAt || null, createdAt: u.createdAt, used: usedThisMonth(u.id), credits: u.credits || 0,
       }));
       return send(res, 200, { users: list });
     }
@@ -475,7 +489,11 @@ const server = http.createServer(async (req, res) => {
       if (tk.length < 2) return send(res, 400, { error: '请输入具体的行业、产品或竞品名称' });
       const plan = PLANS[u.plan];
       const used = usedThisMonth(u.id);
-      if (used >= plan.quota) return send(res, 429, { error: `本月额度已用完（${plan.name} ${plan.quota} 份/月），升级套餐或下月重置` });
+      const credits = u.credits || 0;
+      const useCredit = used >= plan.quota && credits > 0;   // 先用会月底清零的额度，再用不过期的次卡
+      if (!useCredit && used >= plan.quota) {
+        return send(res, 429, { error: credits > 0 ? '本月额度已用完，且次卡余额为 0' : `本月额度已用完（${plan.name} ${plan.quota} 份/月）。登录后花 39 元买 3 份次卡即可继续，次卡不过期、导出无水印` });
+      }
 
       let markdown, mode;
       if (API_KEY) {
@@ -488,11 +506,12 @@ const server = http.createServer(async (req, res) => {
         markdown = buildTemplateReport(tk); mode = 'template';
       }
 
-      const proj = { id: uid('p_'), userId: u.id, target: tk, resources, mode, markdown, createdAt: Date.now(), plan: u.plan };
+      const proj = { id: uid('p_'), userId: u.id, target: tk, resources, mode, markdown, createdAt: Date.now(), plan: u.plan, paid: useCredit || !plan.watermark };
       db.projects.push(proj);
-      db.usage[`${u.id}:${month()}`] = used + 1;
+      if (useCredit) u.credits = credits - 1;
+      else db.usage[`${u.id}:${month()}`] = used + 1;
       saveDB(db);
-      return send(res, 200, { project: proj, quota: { used: used + 1, limit: plan.quota === Infinity ? null : plan.quota } });
+      return send(res, 200, { project: proj, credits: u.credits || 0, quota: { used: useCredit ? used : used + 1, limit: plan.quota === Infinity ? null : plan.quota } });
     }
 
     // 项目库
@@ -525,7 +544,7 @@ const server = http.createServer(async (req, res) => {
       const plan = PLANS[u.plan];
       const stamp = new Date().toISOString().slice(0, 10);
       const base = `${proj.target.replace(/[\\/:*?"<>|]/g, '_')}_${stamp}`;
-      const mark = plan.watermark ? `\n\n---\n本报告由 AI 行业拆解工作台（基础版）生成，仅供参考。升级专业版去除水印。\n` : '';
+      const mark = (proj.paid || !plan.watermark) ? '' : `\n\n---\n本报告由 AI 行业拆解工作台（体验版）生成，仅供参考。39 元买 3 份次卡即可无水印导出。\n`;
       const md = proj.markdown + mark;
       let fname;
       if (format === 'html' || format === 'doc') {
