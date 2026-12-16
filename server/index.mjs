@@ -35,6 +35,37 @@ if (!ADMIN_TOKEN) {
   fs.writeFileSync(CFG_FILE, JSON.stringify(cfg, null, 1), 'utf8');
   fs.writeFileSync(ADMIN_FILE, ADMIN_TOKEN, 'utf8');
 }
+// ---------- 自带 Key（BYOK）：用户填自己的模型 Key，成本自己承担 ----------
+// 密文入库（AES-256-GCM），永不回传明文；解密材料派生自 adminToken + 本地 secret。
+// 部署到无持久磁盘的平台时，务必用环境变量 SRS_SECRET 固定，否则重启后密文解不开。
+if (!cfg.secret) {
+  cfg.secret = crypto.randomBytes(32).toString('hex');
+  try { fs.writeFileSync(CFG_FILE, JSON.stringify(cfg, null, 1), 'utf8'); } catch { /* 只读环境忽略 */ }
+}
+const BYOK_RING = crypto.scryptSync(String(process.env.SRS_SECRET || cfg.secret) + '|' + ADMIN_TOKEN, 'srs-byok-v1', 32);
+
+const encBYOK = (plain) => {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', BYOK_RING, iv);
+  const ct = Buffer.concat([c.update(String(plain), 'utf8'), c.final()]);
+  return [iv.toString('base64'), c.getAuthTag().toString('base64'), ct.toString('base64')].join('.');
+};
+const decBYOK = (blob) => {
+  const [iv, tag, ct] = String(blob || '').split('.');
+  if (!iv || !tag || !ct) throw new Error('密钥记录损坏');
+  const d = crypto.createDecipheriv('aes-256-gcm', BYOK_RING, Buffer.from(iv, 'base64'));
+  d.setAuthTag(Buffer.from(tag, 'base64'));
+  return Buffer.concat([d.update(Buffer.from(ct, 'base64')), d.final()]).toString('utf8');
+};
+const tailOf = (k) => '****' + String(k).slice(-4);
+
+const BYOK_PRESETS = {
+  ark: { name: '火山方舟（豆包模型）', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-1-6-250615' },
+  deepseek: { name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
+  custom: { name: '其他 OpenAI 兼容服务', baseUrl: '', model: '' },
+};
+const BYOK_PRESET_LIST = Object.entries(BYOK_PRESETS).map(([k, v]) => ({ key: k, ...v }));
+
 // 微信收款说明（展示在开通页，可在 data/config.json 改成自己的收款码说明）
 const PAY_NOTE = process.env.SRS_PAY_NOTE || cfg.payNote ||
   '加微信 yuge-ai 转账对应金额，备注你的注册邮箱，1 小时内发激活码。';
@@ -235,18 +266,25 @@ ${enList}
 本报告为框架参考，不构成投资、签约依据。`;
 }
 
-// ---------- 真实模型调用 ----------
-async function callModel(target) {
-  const res = await fetch(`${BASE_URL}/chat/completions`, {
+// ---------- 真实模型调用（支持站点 Key 与用户自带 Key） ----------
+async function callModel(target, opt = {}) {
+  const base = String(opt.baseUrl || BASE_URL).replace(/\/$/, '');
+  const key = opt.apiKey || API_KEY;
+  const model = opt.model || MODEL;
+  if (!key) throw new Error('未配置模型 Key');
+  if (!base) throw new Error('未配置模型接口地址');
+  if (!model) throw new Error('未配置模型名称');
+  const res = await fetch(`${base}/chat/completions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${API_KEY}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
     body: JSON.stringify({
-      model: MODEL,
+      model,
       messages: [
         { role: 'system', content: SYSTEM_PROMPT },
         { role: 'user', content: `研究对象：${target}\n请输出八段拆解报告。` },
       ],
       temperature: 0.6,
+      max_tokens: opt.maxTokens || 4000,
     }),
   });
   if (!res.ok) throw new Error(`模型接口 ${res.status}: ${(await res.text()).slice(0, 200)}`);
@@ -254,6 +292,26 @@ async function callModel(target) {
   const text = j.choices?.[0]?.message?.content;
   if (!text) throw new Error('模型返回为空');
   return text.replace(/^```(?:markdown)?\n?/, '').replace(/```$/, '').trim();
+}
+
+// 轻量连通性测试：只发一句短指令，验证 Key / 地址 / 模型名是否可用
+async function testModel({ apiKey, baseUrl, model }) {
+  const res = await fetch(`${String(baseUrl).replace(/\/$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: '回复 OK' }], max_tokens: 8, temperature: 0 }),
+  });
+  if (!res.ok) {
+    const body = (await res.text()).slice(0, 300);
+    let hint = '';
+    if (res.status === 401 || res.status === 403) hint = 'Key 无效或无权限';
+    else if (res.status === 404) hint = '接口地址或模型名不对';
+    else if (res.status === 429) hint = '调用频率或余额受限';
+    throw new Error(`${hint || '调用失败'}（HTTP ${res.status}）${body ? '：' + body.replace(/\s+/g, ' ').slice(0, 120) : ''}`);
+  }
+  const j = await res.json().catch(() => ({}));
+  if (!j.choices) throw new Error('接口返回格式不对，确认是不是 OpenAI 兼容地址（以 /v1 结尾）');
+  return true;
 }
 
 // ---------- HTTP 工具 ----------
@@ -271,6 +329,17 @@ function auth(req) {
   const token = h.replace(/^Bearer\s+/i, '');
   const userId = db.sessions[token];
   return userId ? db.users.find(u => u.id === userId) : null;
+}
+
+// 自带 Key 的基础限流：同一用户 60 秒内最多 6 次（防误刷、防共享 Key 被当免费代理）
+const byokHits = new Map();
+function rateOk(userId) {
+  const now = Date.now();
+  const arr = (byokHits.get(userId) || []).filter(t => now - t < 60000);
+  if (arr.length >= 6) return false;
+  arr.push(now);
+  byokHits.set(userId, arr);
+  return true;
 }
 
 // 会员到期自动降级为体验版
@@ -369,8 +438,55 @@ const server = http.createServer(async (req, res) => {
         },
         quota: { used: usedThisMonth(u.id), limit: plan.quota === Infinity ? null : plan.quota, month: month(), watermark: plan.watermark, credits: u.credits || 0 },
         engine: API_KEY ? { mode: 'llm', model: MODEL } : { mode: 'template' },
+        byok: u.byok && u.byok.enc
+          ? { on: true, tail: u.byok.tail || '', baseUrl: u.byok.baseUrl, model: u.byok.model, setAt: u.byok.setAt || null, presets: BYOK_PRESET_LIST }
+          : { on: false, presets: BYOK_PRESET_LIST },
         payNote: PAY_NOTE,
       });
+    }
+
+    // 自带 Key：连接测试（不落库）
+    if (p === '/api/key/test' && req.method === 'POST') {
+      const u = auth(req);
+      if (!u) return send(res, 401, { error: '未登录' });
+      const { apiKey, baseUrl, model } = await readBody(req);
+      const k = String(apiKey || '').trim();
+      if (k.length < 8) return send(res, 400, { error: 'Key 太短，请粘贴完整的 Key' });
+      try {
+        await testModel({ apiKey: k, baseUrl: String(baseUrl || '').trim() || BYOK_PRESETS.ark.baseUrl, model: String(model || '').trim() || BYOK_PRESETS.ark.model });
+        return send(res, 200, { ok: true });
+      } catch (e) {
+        return send(res, 400, { error: e.message });
+      }
+    }
+
+    // 自带 Key：保存（加密入库）
+    if (p === '/api/key' && req.method === 'POST') {
+      const u = auth(req);
+      if (!u) return send(res, 401, { error: '未登录' });
+      const { apiKey, baseUrl, model } = await readBody(req);
+      const k = String(apiKey || '').trim();
+      const b = String(baseUrl || '').trim() || BYOK_PRESETS.ark.baseUrl;
+      const m = String(model || '').trim() || BYOK_PRESETS.ark.model;
+      if (k.length < 8) return send(res, 400, { error: 'Key 太短，请粘贴完整的 Key' });
+      if (!/^https?:\/\//i.test(b)) return send(res, 400, { error: '接口地址必须以 http:// 或 https:// 开头' });
+      try {
+        await testModel({ apiKey: k, baseUrl: b, model: m });
+      } catch (e) {
+        return send(res, 400, { error: `连通性测试未通过：${e.message}`, canSaveAnyway: true });
+      }
+      u.byok = { enc: encBYOK(k), tail: tailOf(k), baseUrl: b.replace(/\/$/, ''), model: m, setAt: Date.now() };
+      saveDB(db);
+      return send(res, 200, { ok: true, byok: { on: true, tail: u.byok.tail, baseUrl: u.byok.baseUrl, model: u.byok.model } });
+    }
+
+    // 自带 Key：清除
+    if (p === '/api/key' && req.method === 'DELETE') {
+      const u = auth(req);
+      if (!u) return send(res, 401, { error: '未登录' });
+      u.byok = null;
+      saveDB(db);
+      return send(res, 200, { ok: true });
     }
 
     // 套餐定价公示（前端读取，避免硬编码）
@@ -461,6 +577,7 @@ const server = http.createServer(async (req, res) => {
       const list = db.users.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, 300).map(u => ({
         email: u.email, plan: u.plan, planName: (PLANS[u.plan] || PLANS.free).name,
         planExpireAt: u.planExpireAt || null, createdAt: u.createdAt, used: usedThisMonth(u.id), credits: u.credits || 0,
+        byok: !!(u.byok && u.byok.enc), byokTail: (u.byok && u.byok.tail) || '', byokModel: (u.byok && u.byok.model) || '',
       }));
       return send(res, 200, { users: list });
     }
@@ -490,28 +607,56 @@ const server = http.createServer(async (req, res) => {
       const plan = PLANS[u.plan];
       const used = usedThisMonth(u.id);
       const credits = u.credits || 0;
-      const useCredit = used >= plan.quota && credits > 0;   // 先用会月底清零的额度，再用不过期的次卡
-      if (!useCredit && used >= plan.quota) {
+      const byokOn = !!(u.byok && u.byok.enc);
+      // 自带 Key 的用户，token 由他自己付费，不消耗站内额度与次卡
+      const useCredit = !byokOn && used >= plan.quota && credits > 0;   // 先用会月底清零的额度，再用不过期的次卡
+      if (!byokOn && !useCredit && used >= plan.quota) {
         return send(res, 429, { error: credits > 0 ? '本月额度已用完，且次卡余额为 0' : `本月额度已用完（${plan.name} ${plan.quota} 份/月）。登录后花 39 元买 3 份次卡即可继续，次卡不过期、导出无水印` });
       }
+      if (byokOn && !rateOk(u.id)) {
+        return send(res, 429, { error: '生成太频繁了，歇一分钟再来（自带 Key 也做了基础限流，防止误刷）' });
+      }
 
-      let markdown, mode;
-      if (API_KEY) {
-        try { markdown = await callModel(tk + (resources ? `\n补充资源：${resources}` : '')); mode = 'llm'; }
+      const prompt = tk + (resources ? `\n补充资源：${resources}` : '');
+      let markdown, mode, engine = 'template';
+      if (byokOn) {
+        try {
+          markdown = await callModel(prompt, { apiKey: decBYOK(u.byok.enc), baseUrl: u.byok.baseUrl, model: u.byok.model });
+          mode = 'llm'; engine = 'byok';
+        } catch (e) {
+          // 自带 Key 失败：能降级就降级，降级则按站内额度计费，不占用户便宜
+          if (API_KEY) {
+            try {
+              markdown = await callModel(prompt);
+              mode = 'llm'; engine = 'site';
+              markdown += `\n\n> 你填的 Key 调用失败（${e.message}），本次已用站内引擎生成。`;
+            } catch (e2) {
+              markdown = buildTemplateReport(tk) + `\n\n> 自带 Key 失败：${e.message}；站内引擎也失败：${e2.message}`;
+              mode = 'template-fallback'; engine = 'template';
+            }
+          } else {
+            markdown = buildTemplateReport(tk) + `\n\n> 自带 Key 调用失败：${e.message}`;
+            mode = 'template'; engine = 'template';
+          }
+        }
+      } else if (API_KEY) {
+        try { markdown = await callModel(prompt); mode = 'llm'; engine = 'site'; }
         catch (e) {
           markdown = buildTemplateReport(tk) + `\n\n> 模型调用失败已降级：${e.message}`;
-          mode = 'template-fallback';
+          mode = 'template-fallback'; engine = 'template';
         }
       } else {
         markdown = buildTemplateReport(tk); mode = 'template';
       }
 
-      const proj = { id: uid('p_'), userId: u.id, target: tk, resources, mode, markdown, createdAt: Date.now(), plan: u.plan, paid: useCredit || !plan.watermark };
+      const proj = { id: uid('p_'), userId: u.id, target: tk, resources, mode, engine, markdown, createdAt: Date.now(), plan: u.plan, paid: useCredit || !plan.watermark };
       db.projects.push(proj);
-      if (useCredit) u.credits = credits - 1;
-      else db.usage[`${u.id}:${month()}`] = used + 1;
+      if (engine !== 'byok') {
+        if (useCredit) u.credits = credits - 1;
+        else db.usage[`${u.id}:${month()}`] = used + 1;
+      }
       saveDB(db);
-      return send(res, 200, { project: proj, credits: u.credits || 0, quota: { used: useCredit ? used : used + 1, limit: plan.quota === Infinity ? null : plan.quota } });
+      return send(res, 200, { project: proj, credits: u.credits || 0, engine, quota: { used: engine === 'byok' ? used : (useCredit ? used : used + 1), limit: plan.quota === Infinity ? null : plan.quota } });
     }
 
     // 项目库

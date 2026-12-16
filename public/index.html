@@ -190,7 +190,32 @@ footer{border-top:1px solid var(--line);padding:28px 0;font-size:11.5px;color:va
         </div>
         <div style="margin-top:18px;display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn-ghost" id="redeemToggle">兑换激活码</button>
+          <button class="btn-ghost" id="keyToggle">用自己的 Key</button>
           <button class="btn-ghost" id="logoutBtn">退出</button>
+        </div>
+        <div id="keyBox" class="hide" style="margin-top:14px;border:1px solid #d8d2c4;background:#fff;padding:14px">
+          <div class="pt-t">用自己的模型 Key，不占站内额度</div>
+          <div class="pt-s" style="font-size:12px;color:#6f6a60;line-height:1.65;margin:6px 0 12px">
+            填了之后报告用你的 Key 生成，<b>token 花你自己的</b>，不消耗本月额度、不扣次卡。火山方舟新账号每个模型都有免费额度，够把十几份跑完。
+          </div>
+          <div id="keyStatus" style="font-size:12.5px;line-height:1.6;margin-bottom:12px;color:#6f6a60"></div>
+          <label>服务商</label>
+          <select id="keyPreset" style="margin-bottom:10px">
+            <option value="ark">火山方舟（豆包 doubao-seed）</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="custom">其他 OpenAI 兼容服务</option>
+          </select>
+          <label>接口地址</label>
+          <input id="keyBase" placeholder="https://ark.cn-beijing.volces.com/api/v3" style="margin-bottom:10px">
+          <label>模型名</label>
+          <input id="keyModel" placeholder="doubao-seed-1-6-250615" style="margin-bottom:10px">
+          <label>API Key</label>
+          <input id="keyVal" type="password" placeholder="粘贴你的 Key（只存密文，页面不显示原文）">
+          <div style="display:flex;gap:8px;margin-top:12px">
+            <button class="btn" id="keySave" style="margin-top:0">测试并保存</button>
+            <button class="btn-ghost" id="keyClear" style="white-space:nowrap">清除</button>
+          </div>
+          <div class="err" id="keyErr"></div>
         </div>
         <div id="redeemBox" class="hide" style="margin-top:14px;border:1px solid #d8d2c4;background:#fff;padding:14px">
           <div class="payrow">
@@ -335,7 +360,8 @@ async function boot(){
     $('#uPlan').textContent = m.user.planName;
     $('#uQuota').textContent = m.quota.limit===null ? `${m.quota.used} 份 / 不限` : `${m.quota.used} / ${m.quota.limit} 份`;
     $('#uExpire').textContent = m.user.daysLeft===null ? (m.user.plan==='free' ? '体验版无到期' : '长期') : `${m.user.daysLeft} 天后到期`;
-    $('#uEngine').textContent = m.engine.mode==='llm' ? '已接入大模型' : '框架模式';
+    $('#uEngine').textContent = (m.byok && m.byok.on) ? '你的 Key' : (m.engine.mode==='llm' ? '站内大模型' : '框架模式');
+    renderKey(m.byok);
     $('#hdRight').innerHTML = `<span class="tag">${m.user.planName}</span><span style="font-size:12.5px;color:#6f6a60">${m.user.email}</span>`;
     $('#payHint').textContent = m.payNote || '';
     const cr = (m.quota && m.quota.credits) || 0;
@@ -351,6 +377,10 @@ async function boot(){
     };
     renderPlans(m.user.plan);
     loadProjects();
+    if (location.hash === '#key') {
+      $('#keyBox').classList.remove('hide');
+      setTimeout(()=>$('#keyBox').scrollIntoView({behavior:'smooth',block:'center'}), 300);
+    }
   }catch(e){
     state.token=null; localStorage.removeItem('srs_token');
     $('#authView').classList.remove('hide'); $('#appView').classList.add('hide');
@@ -360,6 +390,73 @@ async function boot(){
 $('#redeemToggle').onclick = ()=>{
   $('#redeemBox').classList.toggle('hide');
   if(!$('#redeemBox').classList.contains('hide')) $('#redeemCode').focus();
+};
+
+// ---------- 自带 Key ----------
+const KEY_PRESETS = {
+  ark: { baseUrl:'https://ark.cn-beijing.volces.com/api/v3', model:'doubao-seed-1-6-250615' },
+  deepseek: { baseUrl:'https://api.deepseek.com', model:'deepseek-chat' },
+  custom: { baseUrl:'', model:'' },
+};
+
+function renderKey(byok){
+  const on = !!(byok && byok.on);
+  $('#keyStatus').innerHTML = on
+    ? `已启用：<b style="color:#1b5e20">${esc(byok.model || '')}</b>　Key 尾号 <b>${esc(byok.tail || '')}</b><br>
+       报告走你自己的 Key，不占本月额度、不扣次卡。`
+    : `未启用。填自己的 Key 后，报告 token 花你自己的，站内额度和次卡都不动。`;
+  $('#keyClear').style.display = on ? '' : 'none';
+  if (on) {
+    $('#keyBase').value = byok.baseUrl || '';
+    $('#keyModel').value = byok.model || '';
+    const hit = Object.entries(KEY_PRESETS).find(([,v]) => v.baseUrl === (byok.baseUrl||''));
+    if (hit) $('#keyPreset').value = hit[0];
+  }
+}
+
+$('#keyToggle').onclick = ()=>{
+  $('#keyBox').classList.toggle('hide');
+  if(!$('#keyBox').classList.contains('hide')) $('#keyBox').scrollIntoView({behavior:'smooth',block:'center'});
+};
+
+$('#keyPreset').onchange = ()=>{
+  const p = KEY_PRESETS[$('#keyPreset').value];
+  if (p && p.baseUrl) { $('#keyBase').value = p.baseUrl; $('#keyModel').value = p.model; }
+  else { $('#keyBase').value = ''; $('#keyModel').value = ''; }
+};
+
+$('#keySave').onclick = async ()=>{
+  const errEl = $('#keyErr'); errEl.textContent=''; errEl.style.color='#c62828';
+  const apiKey = $('#keyVal').value.trim();
+  const baseUrl = $('#keyBase').value.trim();
+  const model = $('#keyModel').value.trim();
+  if(!apiKey) return errEl.textContent = '请粘贴你的 Key';
+  const btn = $('#keySave');
+  btn.disabled = true; btn.textContent = '正在测试…';
+  try{
+    await api('/key', { method:'POST', body: JSON.stringify({ apiKey, baseUrl, model }) });
+    $('#keyVal').value = '';
+    errEl.style.color = '#1b5e20';
+    errEl.textContent = '已保存。从现在起报告走你自己的 Key。';
+    await boot();
+  }catch(e){
+    errEl.textContent = e.message;
+  }finally{
+    btn.disabled = false; btn.textContent = '测试并保存';
+  }
+};
+
+$('#keyClear').onclick = async ()=>{
+  if(!confirm('清除后报告会重新使用站内引擎，并消耗本月额度或次卡。确定清除？')) return;
+  try{
+    await api('/key', { method:'DELETE' });
+    $('#keyVal').value = '';
+    await boot();
+    const errEl = $('#keyErr'); errEl.style.color='#6f6a60';
+    errEl.textContent = '已清除。';
+  }catch(e){
+    $('#keyErr').style.color='#c62828'; $('#keyErr').textContent = e.message;
+  }
 };
 
 $('#redeemBtn').onclick = async ()=>{
@@ -383,7 +480,7 @@ async function loadProjects(){
   $('#projList').innerHTML = projects.length ? projects.map(p=>`
     <div class="item" data-id="${p.id}">
       <div><div class="t">${esc(p.target)}</div>
-      <div class="s">${new Date(p.createdAt).toLocaleString('zh-CN')} · ${p.mode==='llm'?'大模型生成':'框架稿'} · ${p.plan}</div></div>
+      <div class="s">${new Date(p.createdAt).toLocaleString('zh-CN')} · ${p.mode==='llm'?(p.engine==='byok'?'用你的 Key 生成':'大模型生成'):'框架稿'} · ${p.plan}</div></div>
       <div style="font-size:12px;color:#6f6a60">查看 →</div>
     </div>`).join('') : '<div class="item" style="cursor:default"><div class="s">还没有报告，输入一个赛道开始。</div></div>';
   document.querySelectorAll('.item[data-id]').forEach(el=>el.onclick=async()=>{
@@ -403,7 +500,7 @@ $('#runBtn').onclick = async ()=>{
   $('#runErr').textContent=''; const btn=$('#runBtn');
   const target = $('#target').value.trim();
   if(target.length<2) return $('#runErr').textContent='请输入具体的行业、产品或竞品名称';
-  if(ME && ME.quota.limit!==null && ME.quota.used>=ME.quota.limit && !(ME.quota.credits>0)){
+  if(ME && !(ME.byok && ME.byok.on) && ME.quota.limit!==null && ME.quota.used>=ME.quota.limit && !(ME.quota.credits>0)){
     return $('#runErr').textContent = `本月额度已用完（${ME.user.planName} ${ME.quota.limit} 份/月）。可以花 39 元买 3 份次卡继续用，或等下月重置`;
   }
   btn.disabled=true; btn.textContent='正在拆解…';

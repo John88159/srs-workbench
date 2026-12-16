@@ -77,7 +77,7 @@ code{font-family:ui-monospace,Consolas,monospace;background:var(--paper);padding
 
     <div class="card">
       <label>用户（最近 300 个）</label>
-      <table><thead><tr><th>邮箱</th><th>套餐</th><th>本月用量</th><th>到期</th><th>注册时间</th></tr></thead>
+      <table><thead><tr><th>邮箱</th><th>套餐</th><th>本月用量</th><th>自带 Key</th><th>到期</th><th>注册时间</th></tr></thead>
       <tbody id="userRows"></tbody></table>
     </div>
   </div>
@@ -120,10 +120,11 @@ async function load(){
   const u = await api('/admin/users');
   $('#userRows').innerHTML = u.users.length ? u.users.map(x=>`
     <tr>
-      <td>${x.email}</td><td>${x.planName}</td><td>${x.used}</td>
+      <td>${x.email}</td><td>${x.planName}</td><td>${x.used}${x.credits?' / 次卡 '+x.credits:''}</td>
+      <td>${x.byok?'<b style="color:#1b5e20">✔ '+x.byokTail+'</b>':'—'}</td>
       <td>${x.planExpireAt?fmt(x.planExpireAt):'—'}</td>
       <td>${fmt(x.createdAt)}</td>
-    </tr>`).join('') : '<tr><td colspan="5" style="color:#999">还没有用户</td></tr>';
+    </tr>`).join('') : '<tr><td colspan="6" style="color:#999">还没有用户</td></tr>';
 }
 
 $('#loginBtn').onclick = async ()=>{
