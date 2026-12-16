@@ -611,7 +611,7 @@ const server = http.createServer(async (req, res) => {
       // 自带 Key 的用户，token 由他自己付费，不消耗站内额度与次卡
       const useCredit = !byokOn && used >= plan.quota && credits > 0;   // 先用会月底清零的额度，再用不过期的次卡
       if (!byokOn && !useCredit && used >= plan.quota) {
-        return send(res, 429, { error: credits > 0 ? '本月额度已用完，且次卡余额为 0' : `本月额度已用完（${plan.name} ${plan.quota} 份/月）。登录后花 39 元买 3 份次卡即可继续，次卡不过期、导出无水印` });
+        return send(res, 429, { error: credits > 0 ? '本月额度已用完，且次卡余额为 0' : `本月额度已用完（${plan.name} ${plan.quota} 份/月）。可以绑定你自己的模型 Key 免费继续，或者花 39 元买 3 份次卡（次卡不过期、导出无水印）`, canBindKey: true });
       }
       if (byokOn && !rateOk(u.id)) {
         return send(res, 429, { error: '生成太频繁了，歇一分钟再来（自带 Key 也做了基础限流，防止误刷）' });
@@ -629,13 +629,13 @@ const server = http.createServer(async (req, res) => {
             try {
               markdown = await callModel(prompt);
               mode = 'llm'; engine = 'site';
-              markdown += `\n\n> 你填的 Key 调用失败（${e.message}），本次已用站内引擎生成。`;
+              markdown += `\n\n> 你绑定的账号额度调用失败（${e.message}），本次已用站内引擎生成。`;
             } catch (e2) {
-              markdown = buildTemplateReport(tk) + `\n\n> 自带 Key 失败：${e.message}；站内引擎也失败：${e2.message}`;
+              markdown = buildTemplateReport(tk) + `\n\n> 你的账号额度调用失败：${e.message}；站内引擎也失败：${e2.message}`;
               mode = 'template-fallback'; engine = 'template';
             }
           } else {
-            markdown = buildTemplateReport(tk) + `\n\n> 自带 Key 调用失败：${e.message}`;
+            markdown = buildTemplateReport(tk) + `\n\n> 你的账号额度调用失败：${e.message}`;
             mode = 'template'; engine = 'template';
           }
         }
@@ -689,7 +689,7 @@ const server = http.createServer(async (req, res) => {
       const plan = PLANS[u.plan];
       const stamp = new Date().toISOString().slice(0, 10);
       const base = `${proj.target.replace(/[\\/:*?"<>|]/g, '_')}_${stamp}`;
-      const mark = (proj.paid || !plan.watermark) ? '' : `\n\n---\n本报告由 AI 行业拆解工作台（体验版）生成，仅供参考。39 元买 3 份次卡即可无水印导出。\n`;
+      const mark = (proj.paid || !plan.watermark) ? '' : `\n\n---\n本报告为体验版输出（带水印）。想要无水印导出和永久归档，39 元买 3 份次卡。\n`;
       const md = proj.markdown + mark;
       let fname;
       if (format === 'html' || format === 'doc') {
