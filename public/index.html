@@ -227,6 +227,17 @@ footer{border-top:1px solid var(--line);padding:28px 0;font-size:11.5px;color:va
             <button class="btn-ghost" id="keyClear" style="white-space:nowrap">清除</button>
           </div>
           <div class="err" id="keyErr"></div>
+
+          <div style="margin-top:16px;padding-top:14px;border-top:1px dashed #d8d2c4">
+            <div class="pt-t">连 Key 都不想申请？用网页版跑</div>
+            <div class="pt-s" style="font-size:12px;color:#6f6a60;line-height:1.65;margin:6px 0 10px">
+              复制提示词 → 粘到豆包或 DeepSeek 网页版对话 → 把回复整段粘回下面。一样能存成报告，一样能导出。
+            </div>
+            <button class="btn-ghost" id="promptBtn" style="width:100%">复制提示词</button>
+            <textarea id="pasteMd" placeholder="把豆包 / DeepSeek 输出的完整报告粘到这里…" style="min-height:96px;margin-top:10px"></textarea>
+            <button class="btn" id="importBtn" style="margin-top:8px">存成报告</button>
+            <div class="err" id="importErr"></div>
+          </div>
         </div>
         <div id="redeemBox" class="hide" style="margin-top:14px;border:1px solid #d8d2c4;background:#fff;padding:14px">
           <div class="payrow">
@@ -471,6 +482,60 @@ $('#keyClear').onclick = async ()=>{
   }
 };
 
+// ---------- 零成本模式：复制提示词去网页版跑，粘回来存报告 ----------
+async function copyText(txt){
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try { await navigator.clipboard.writeText(txt); return true; } catch(e){ /* 落到下方兜底 */ }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = txt; ta.style.position='fixed'; ta.style.opacity='0';
+  document.body.appendChild(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch(e){ ok = false; }
+  document.body.removeChild(ta);
+  return ok;
+}
+
+$('#promptBtn').onclick = async ()=>{
+  const errEl = $('#importErr'); errEl.textContent=''; errEl.style.color='#c62828';
+  const target = $('#target').value.trim();
+  if(target.length < 2) return errEl.textContent = '先在左边「研究对象」里填一个行业';
+  const btn = $('#promptBtn'); btn.disabled = true; btn.textContent = '生成中…';
+  try{
+    const { prompt, chars } = await api('/prompt', { method:'POST', body: JSON.stringify({ target, resources: $('#resources').value }) });
+    const ok = await copyText(prompt);
+    errEl.style.color = ok ? '#1b5e20' : '#c62828';
+    errEl.textContent = ok
+      ? `提示词已复制（${chars} 字）。粘到豆包或 DeepSeek 网页版，把回复整段粘回下面的框里。`
+      : '复制失败，请手动全选复制。';
+  }catch(e){
+    errEl.textContent = e.message;
+  }finally{
+    btn.disabled = false; btn.textContent = '复制提示词';
+  }
+};
+
+$('#importBtn').onclick = async ()=>{
+  const errEl = $('#importErr'); errEl.textContent=''; errEl.style.color='#c62828';
+  const target = $('#target').value.trim();
+  const markdown = $('#pasteMd').value.trim();
+  if(target.length < 2) return errEl.textContent = '先在左边「研究对象」里填一个行业';
+  if(markdown.length < 200) return errEl.textContent = '粘的内容太短了，把完整报告整段粘进来';
+  const btn = $('#importBtn'); btn.disabled = true; btn.textContent = '保存中…';
+  try{
+    const { project } = await api('/import', { method:'POST', body: JSON.stringify({ target, resources: $('#resources').value, markdown }) });
+    $('#pasteMd').value = '';
+    showReport(project);
+    await loadProjects();
+    errEl.style.color = '#1b5e20';
+    errEl.textContent = '已存进项目库。';
+  }catch(e){
+    errEl.textContent = e.message;
+  }finally{
+    btn.disabled = false; btn.textContent = '存成报告';
+  }
+};
+
 $('#redeemBtn').onclick = async ()=>{
   $('#redeemErr').textContent='';
   const code = $('#redeemCode').value.trim();
@@ -492,7 +557,7 @@ async function loadProjects(){
   $('#projList').innerHTML = projects.length ? projects.map(p=>`
     <div class="item" data-id="${p.id}">
       <div><div class="t">${esc(p.target)}</div>
-      <div class="s">${new Date(p.createdAt).toLocaleString('zh-CN')} · ${p.mode==='llm'?(p.engine==='byok'?'用你的额度生成':'大模型生成'):'框架稿'} · ${p.plan}</div></div>
+      <div class="s">${new Date(p.createdAt).toLocaleString('zh-CN')} · ${p.mode==='llm'?(p.engine==='byok'?'用你的额度生成':'大模型生成'):(p.mode==='manual'?'网页版跑出来的':'框架稿')} · ${p.plan}</div></div>
       <div style="font-size:12px;color:#6f6a60">查看 →</div>
     </div>`).join('') : '<div class="item" style="cursor:default"><div class="s">还没有报告，输入一个赛道开始。</div></div>';
   document.querySelectorAll('.item[data-id]').forEach(el=>el.onclick=async()=>{

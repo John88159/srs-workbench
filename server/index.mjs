@@ -489,6 +489,46 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true });
     }
 
+    // 零成本模式：导出可整段粘贴的提示词（用户拿去豆包/DeepSeek 网页版跑）
+    if (p === '/api/prompt' && req.method === 'POST') {
+      const u = auth(req);
+      if (!u) return send(res, 401, { error: '未登录' });
+      const { target, resources = '' } = await readBody(req);
+      const tk = String(target || '').trim();
+      if (tk.length < 2) return send(res, 400, { error: '请先在左边填研究对象' });
+      const prompt = [
+        SYSTEM_PROMPT,
+        '',
+        '---',
+        '',
+        `研究对象：${tk}`,
+        resources ? `补充资源：${String(resources).trim()}` : '',
+        '请按上面的八段结构输出完整报告，不要省略任何一段。',
+      ].filter(Boolean).join('\n');
+      return send(res, 200, { prompt, chars: prompt.length });
+    }
+
+    // 零成本模式：导入用户自己跑出来的报告
+    if (p === '/api/import' && req.method === 'POST') {
+      const u = settlePlan(auth(req));
+      if (!u) return send(res, 401, { error: '未登录' });
+      const { target, resources = '', markdown } = await readBody(req);
+      const tk = String(target || '').trim();
+      const md = String(markdown || '').trim();
+      if (tk.length < 2) return send(res, 400, { error: '请先在左边填研究对象' });
+      if (md.length < 200) return send(res, 400, { error: '粘贴的内容太短了，把完整报告整段粘进来（至少 200 字）' });
+      const plan = PLANS[u.plan];
+      // 这份报告没用站内 token，不扣额度；付费与否只决定水印
+      const proj = {
+        id: uid('p_'), userId: u.id, target: tk, resources,
+        mode: 'manual', engine: 'manual', markdown: md.slice(0, 60000),
+        createdAt: Date.now(), plan: u.plan, paid: !plan.watermark,
+      };
+      db.projects.push(proj);
+      saveDB(db);
+      return send(res, 200, { project: proj });
+    }
+
     // 套餐定价公示（前端读取，避免硬编码）
     if (p === '/api/plans' && req.method === 'GET') {
       return send(res, 200, {

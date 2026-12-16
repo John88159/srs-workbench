@@ -3,6 +3,7 @@ data/
 output/
 tools/*
 !tools/test_byok.mjs
+!tools/test_prompt.mjs
 
 # 依赖与日志
 node_modules/
