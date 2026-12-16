@@ -4,6 +4,7 @@ output/
 tools/*
 !tools/test_byok.mjs
 !tools/test_prompt.mjs
+!tools/test_share.mjs
 
 # 依赖与日志
 node_modules/

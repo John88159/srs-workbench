@@ -371,6 +371,18 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'OPTIONS') return send(res, 204, {});
 
+  // 公开分享页：/s/<shareId>，不登录可看
+  if (req.method === 'GET' && p.startsWith('/s/')) {
+    const sid = p.slice(3).replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
+    const proj = sid ? db.projects.find(x => x.shareId === sid) : null;
+    if (!proj) {
+      res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end('<!doctype html><meta charset=utf-8><title>链接不存在</title><body style="font-family:system-ui;padding:60px 24px;text-align:center;color:#444"><h1 style="font-size:20px">这个分享链接不存在或已被关闭</h1><p style="margin-top:10px;font-size:14px;color:#777">报告可能已被作者取消分享。</p><p style="margin-top:20px"><a href="/" style="color:#c62828">回到工作台</a></p>');
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex' });
+    return res.end(renderSharePage(proj));
+  }
+
   // 静态资源
   if (req.method === 'GET' && !p.startsWith('/api/')) {
     const file = p === '/' ? '/index.html' : p;
@@ -719,6 +731,34 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { project: proj });
     }
 
+    // 分享：生成/获取公开链接
+    if (p.startsWith('/api/projects/') && p.endsWith('/share') && req.method === 'POST') {
+      const u = auth(req);
+      if (!u) return send(res, 401, { error: '未登录' });
+      const id = p.split('/')[3];
+      const proj = db.projects.find(x => x.id === id && x.userId === u.id);
+      if (!proj) return send(res, 404, { error: '项目不存在' });
+      if (!proj.shareId) {
+        let sid;
+        do { sid = crypto.randomBytes(5).toString('hex'); } while (db.projects.some(x => x.shareId === sid));
+        proj.shareId = sid;
+        saveDB(db);
+      }
+      return send(res, 200, { ok: true, shareId: proj.shareId, path: `/s/${proj.shareId}` });
+    }
+
+    // 分享：关闭公开链接
+    if (p.startsWith('/api/projects/') && p.endsWith('/share') && req.method === 'DELETE') {
+      const u = auth(req);
+      if (!u) return send(res, 401, { error: '未登录' });
+      const id = p.split('/')[3];
+      const proj = db.projects.find(x => x.id === id && x.userId === u.id);
+      if (!proj) return send(res, 404, { error: '项目不存在' });
+      proj.shareId = null;
+      saveDB(db);
+      return send(res, 200, { ok: true });
+    }
+
     // 导出
     if (p === '/api/export' && req.method === 'POST') {
       const u = auth(req);
@@ -782,6 +822,89 @@ function mdToHtml(md) {
   if (inTable) out += '</table>';
   if (inList) out += '</ul>';
   return out;
+}
+
+const escapeHtml = (s) => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+// 公开只读分享页：不登录即可看，用于把报告发给客户/合伙人
+function renderSharePage(proj) {
+  const plan = PLANS[proj.plan] || PLANS.free;
+  const paid = proj.paid || !plan.watermark;
+  const wm = paid ? '' : '<div class="wm">本报告为体验版输出（带水印）。想要无水印版本和永久归档，见页面底部。</div>';
+  const title = `${proj.target} · 行业拆解报告`;
+  const date = new Date(proj.createdAt).toISOString().slice(0, 10);
+  const words = Math.max(1, Math.round(String(proj.markdown || '').length / 1000));
+  return `<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<meta name="description" content="${escapeHtml(proj.target)} 的八段行业拆解：谁在赚钱、从哪切、要多少钱、怎么验证。">
+<meta property="og:title" content="${escapeHtml(title)}">
+<meta property="og:description" content="八段拆解 · 谁在赚钱 / 从哪切 / 要多少钱 / 怎么验证">
+<style>
+:root{--red:#c62828;--ink:#141414;--paper:#f5f1e8;--line:#d8d2c4;--muted:#6f6a60}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Inter","Microsoft YaHei",system-ui,sans-serif;background:var(--paper);color:var(--ink);line-height:1.75;-webkit-font-smoothing:antialiased}
+.wrap{max-width:800px;margin:0 auto;padding:0 22px}
+header{border-bottom:1px solid var(--line);background:var(--paper);position:sticky;top:0;z-index:9}
+.hd{display:flex;align-items:center;justify-content:space-between;height:58px;max-width:800px;margin:0 auto;padding:0 22px}
+.logo{font-weight:800;font-size:15px;display:flex;align-items:center;gap:8px;letter-spacing:-.3px}
+.logo i{width:9px;height:9px;background:var(--red);display:block}
+.hd a{font-size:12.5px;color:var(--red);text-decoration:none;font-weight:700;border-bottom:1px solid rgba(198,40,40,.35);padding-bottom:1px}
+.head{padding:38px 0 22px}
+.head .k{font-size:11px;letter-spacing:2px;color:var(--muted);text-transform:uppercase}
+.head h1{font-size:34px;line-height:1.18;letter-spacing:-1px;font-weight:850;margin-top:8px}
+.head .meta{font-size:12.5px;color:var(--muted);margin-top:10px}
+.wm{background:#fff6e5;border-left:3px solid #e0a100;padding:11px 14px;font-size:12.5px;color:#6b5000;margin-bottom:16px}
+.report{background:#fff;border:1px solid var(--line);padding:34px 34px 28px;margin-bottom:26px}
+.report h1{font-size:23px;letter-spacing:-.5px;border-bottom:3px solid var(--red);padding-bottom:10px;margin:0 0 18px}
+.report h2{font-size:16.5px;margin:26px 0 9px;border-left:4px solid var(--red);padding-left:9px}
+.report h3{font-size:14.5px;margin:18px 0 7px}
+.report h4{font-size:13.5px;margin:14px 0 6px;color:#333}
+.report p{margin:8px 0;font-size:14px}
+.report ul{margin:8px 0 8px 20px;font-size:14px}
+.report li{margin:3px 0}
+.report blockquote{border-left:3px solid #c9c2b3;color:#5d574d;margin:12px 0;padding:6px 14px;background:#faf8f3;font-size:13.5px}
+.report strong{font-weight:750}
+.report hr{border:0;border-top:1px solid var(--line);margin:20px 0}
+.report table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.5px;display:block;overflow-x:auto;white-space:nowrap}
+.report th,.report td{border:1px solid var(--line);padding:8px 10px;text-align:left}
+.report th{background:#f7f3e9;font-weight:700}
+.foot{background:#141414;color:#f5f1e8;padding:26px 24px;margin-bottom:40px}
+.foot .t{font-size:16px;font-weight:800;letter-spacing:-.3px}
+.foot .d{font-size:13px;color:#b9b3a8;margin-top:8px;line-height:1.7}
+.foot a{display:inline-block;margin-top:16px;background:var(--red);color:#fff;text-decoration:none;padding:11px 20px;font-size:13.5px;font-weight:700}
+.by{font-size:11.5px;color:var(--muted);text-align:center;padding-bottom:34px}
+@media(max-width:640px){
+  .head h1{font-size:25px}
+  .report{padding:22px 16px}
+  .report h1{font-size:19px}
+  .hd a{font-size:11.5px}
+  .report table{display:table;white-space:normal;font-size:12.5px;width:100%}
+  .report th,.report td{padding:6px 7px;word-break:break-word}
+}
+</style>
+</head><body>
+<header><div class="hd"><div class="logo"><i></i>AI 行业拆解工作台</div><a href="/">我也拆一个 →</a></div></header>
+<main class="wrap">
+  <div class="head">
+    <div class="k">行业拆解报告</div>
+    <h1>${escapeHtml(proj.target)}</h1>
+    <div class="meta">生成于 ${date} · 八段结构 · 约 ${words} 千字${proj.engine === 'manual' ? ' · 网页版协作生成' : ''}</div>
+  </div>
+  ${wm}
+  <article class="report">${mdToHtml(String(proj.markdown || ''))}</article>
+  <div class="foot">
+    <div class="t">想要一份属于你自己生意的拆解？</div>
+    <div class="d">把行业、预算、几个人干告诉我，90 秒出一份同样结构的报告。<br>数据查不到的地方会标「待人工核验」，不拿假数字充数。</div>
+    <a href="/">去看看 →</a>
+  </div>
+  <div class="by">本报告由 AI 生成，数据存在滞后，不构成投资、签约依据。</div>
+</main>
+</body></html>`;
 }
 
 initDB().finally(() => {

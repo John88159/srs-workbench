@@ -263,11 +263,20 @@ footer{border-top:1px solid var(--line);padding:28px 0;font-size:11.5px;color:va
     <div class="plans" id="plans"></div>
 
     <div id="reportWrap" class="hide">
+      <div id="shareBar" class="hide" style="border:1px solid #d8d2c4;background:#fff;padding:12px 14px;margin-top:24px">
+        <div style="font-size:12px;color:#6f6a60;margin-bottom:8px">分享链接 · 任何人点开都能只读查看，不用注册</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <input id="shareUrl" readonly style="flex:1;min-width:200px;font-size:13px">
+          <button class="btn-ghost" id="shareCopy" style="white-space:nowrap">复制</button>
+          <button class="btn-ghost" id="shareOff" style="white-space:nowrap">关闭分享</button>
+        </div>
+      </div>
       <div class="tools">
         <button class="btn-ghost" data-exp="md">导出 Markdown</button>
         <button class="btn-ghost" data-exp="doc">导出 Word</button>
         <button class="btn-ghost" data-exp="html">导出 HTML</button>
         <button class="btn-ghost" id="printBtn">打印 / 存 PDF</button>
+        <button class="btn-ghost" id="shareBtn">分享链接</button>
       </div>
       <div class="report" id="report"></div>
     </div>
@@ -570,8 +579,55 @@ function showReport(p){
   state.current = p;
   $('#report').innerHTML = mdToHtml(p.markdown);
   $('#reportWrap').classList.remove('hide');
+  if (p.shareId) {
+    $('#shareUrl').value = location.origin + '/s/' + p.shareId;
+    $('#shareBar').classList.remove('hide');
+  } else {
+    $('#shareBar').classList.add('hide');
+    $('#shareUrl').value = '';
+  }
   $('#reportWrap').scrollIntoView({behavior:'smooth',block:'start'});
 }
+
+// ---------- 分享链接 ----------
+$('#shareBtn').onclick = async ()=>{
+  if(!state.current) return;
+  const btn = $('#shareBtn'); btn.disabled = true;
+  try{
+    const j = await api('/projects/' + state.current.id + '/share', { method:'POST' });
+    const full = location.origin + j.path;
+    state.current.shareId = j.shareId;
+    $('#shareUrl').value = full;
+    $('#shareBar').classList.remove('hide');
+    const ok = await copyText(full);
+    btn.textContent = ok ? '已复制 ✓' : '链接已生成';
+    setTimeout(()=>{ btn.textContent = '分享链接'; }, 1800);
+    $('#shareUrl').focus(); $('#shareUrl').select();
+  }catch(e){
+    alert(e.message);
+  }finally{
+    btn.disabled = false;
+  }
+};
+
+$('#shareCopy').onclick = async ()=>{
+  const v = $('#shareUrl').value;
+  if (!v) return;
+  const ok = await copyText(v);
+  $('#shareCopy').textContent = ok ? '已复制 ✓' : '复制失败';
+  setTimeout(()=>{ $('#shareCopy').textContent = '复制'; }, 1600);
+};
+
+$('#shareOff').onclick = async ()=>{
+  if(!state.current) return;
+  if(!confirm('关闭后，之前发出去的链接就打不开了。确定关闭？')) return;
+  try{
+    await api('/projects/' + state.current.id + '/share', { method:'DELETE' });
+    state.current.shareId = null;
+    $('#shareBar').classList.add('hide');
+    $('#shareUrl').value = '';
+  }catch(e){ alert(e.message); }
+};
 
 $('#runBtn').onclick = async ()=>{
   $('#runErr').textContent=''; const btn=$('#runBtn');
